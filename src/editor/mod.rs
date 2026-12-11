@@ -1283,3 +1283,16 @@ mod tests {
         assert_eq!(e.bookmarks, vec![3]);
     }
 }
+
+#[cfg(test)]
+mod paste_tests {
+    use super::*;
+
+    #[test]
+    fn map_pos_pushes_caret_past_line_insert() {
+        let edits = vec![(4..4, "x\n".to_string())];
+        assert_eq!(map_pos(4, &edits), 6);
+        assert_eq!(map_pos(5, &edits), 7);
+        assert_eq!(map_pos(3, &edits), 3);
+    }
+}

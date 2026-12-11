@@ -167,7 +167,8 @@ pub struct App {
     pub focused: bool,
     pub status: Option<String>,
     closed: Vec<PathBuf>,
-    clip_meta: Option<(String, Vec<String>)>,
+    /// Last copy: text, per-selection parts, whole-line copy (no selection).
+    clip_meta: Option<(String, Vec<String>, bool)>,
     pub tab_scroll: f32,
     title_cache: String,
     first_frame: bool,
@@ -828,7 +829,7 @@ impl App {
                 }
                 let text = if whole_lines { parts.concat() } else { parts.join("\n") };
                 clipboard::set(self.hwnd, &text);
-                self.clip_meta = Some((text, parts));
+                self.clip_meta = Some((text, parts, whole_lines));
                 if cmd == Cut {
                     let ed = &mut self.docs[i].editor;
                     if whole_lines {
@@ -842,8 +843,33 @@ impl App {
             Paste => {
                 if let Some(text) = clipboard::get(self.hwnd) {
                     let n = self.docs[i].editor.sels.len();
+                    // A whole-line copy pastes as whole lines above the carets.
+                    if let Some((t, parts, true)) = &self.clip_meta {
+                        let ed = &mut self.docs[i].editor;
+                        if *t == text && ed.sels.iter().all(|s| s.is_empty()) {
+                            let line_text = if parts.len() == n && n > 1 { None } else { Some(text.clone()) };
+                            let rope = ed.buffer.rope.clone();
+                            let edits: Vec<(std::ops::Range<usize>, String)> = ed
+                                .sels
+                                .iter()
+                                .enumerate()
+                                .map(|(k, s)| {
+                                    let at = rope.line_to_char(rope.char_to_line(s.head));
+                                    (at..at, line_text.clone().unwrap_or_else(|| parts[k].clone()))
+                                })
+                                .collect();
+                            let mut dedup = edits.clone();
+                            dedup.dedup_by_key(|e| e.0.start);
+                            let after = ed.sels.iter().map(|s| Selection::new(crate::editor::map_pos(s.anchor, &dedup), crate::editor::map_pos(s.head, &dedup))).collect();
+                            ed.apply(dedup, after, crate::text::buffer::EditKind::Other);
+                            self.reveal(false);
+                            self.schedule_persist(host);
+                            host.invalidate();
+                            return;
+                        }
+                    }
                     let parts = match &self.clip_meta {
-                        Some((t, parts)) if *t == text && parts.len() == n && n > 1 => Some(parts.clone()),
+                        Some((t, parts, _)) if *t == text && parts.len() == n && n > 1 => Some(parts.clone()),
                         _ => {
                             let lines: Vec<String> = text.split('\n').map(String::from).collect();
                             (n > 1 && lines.len() == n).then_some(lines)

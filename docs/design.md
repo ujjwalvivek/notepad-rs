@@ -1,210 +1,94 @@
-# notepad-rs — Design Doc
+# notepad-rs — Design
 
-A mini-Notepad++ for Windows: a fast, native, single-exe text/code editor in pure
-Rust on GPUI, eventually installed as the default Notepad replacement.
-Working title `notepad-rs` (rename anytime — everything funnels through the
-window title / binary name).
+A mini Notepad++ that feels like a very lite Zed: native, single exe,
+instant start, squared/dense/dark UI, and an editor that stays fast on
+100 MB logs. Windows only.
 
-## Decisions made
+## Decisions
 
-| Decision | Choice |
-| --- | --- |
-| Language / GUI | Rust + GPUI (via `gpui-kit` 0.13 facade) |
-| Editor widget (v1) | `gpui-component`'s `Editor` / `EditorState` — bootstrap fast, replace only if it fights us |
-| Platform | Windows only (x86_64 MSVC) |
-| Replacing system Notepad | Staged, last. Build a solid editor first, decide replacement mechanics later |
-| Look | **Compact, minimal, dark, squared-off — like Zed** (see below) |
-| Window chrome | Custom squared title bar (`TitleBar::window_options()` + `TitleBar`): no OS title bar, tab strip merged into the **28px** title row, custom square 28×28 traffic-light controls (platform hit-tested, `window_controls(false)` + own buttons), drag-to-move, double-click maximize, brand crab icon (`assets/brand/`) in the title bar and embedded in the exe via winres. Theme radius 0 is **not** enough on Windows 11 — DWM still rounds, so `main.rs` also sets `DWMWA_WINDOW_CORNER_PREFERENCE=DWMWCP_DONOTROUND` on the HWND at creation (screenshot-verified square corners) |
-
-## Design language: Zed-like, squared, dark, dense
-
-The whole UI should feel like Zed's chrome shrunk into a Notepad:
-
-- **Squared off everywhere.** Corner radius 0 on *everything*: theme
-  `radius`/`radius_lg`/`window_radius` = 0, no `rounded_*` in our own divs,
-  square tabs, square scrollbars, square buttons/menus, no pill shapes.
-- **Dark only (v1).** Force `ThemeMode::Dark`; the editor never renders a
-  light flash. (Follow-system can come back later as a setting.)
-- **Compact density.** Tab strip ≈ 30px, status bar ≈ 24px, 12px UI text,
-  13px mono editor text, 1px borders, tight horizontal padding. No wasted
-  whitespace, no big click targets.
-- **Flat, border-defined surfaces.** No shadows/elevation (`theme.shadow =
-  false`). Panels separate by 1px borders and slightly different dark fills,
-  never by drop shadow or large radius.
-- **Quiet chrome.** Muted gray text for inactive tabs/labels, near-white for
-  active text, one restrained accent color. The text is the loudest thing.
-
-Working palette tokens (spike values, become `theme.rs` later):
-
-| Token | Hex | Used for |
+| Decision | Choice | Why |
 | --- | --- | --- |
-| `bg` | `#17181A` | window / tab strip / status bar |
-| `surface` | `#1E1F22` | inactive tab, panels |
-| `editor_bg` | `#212226` | active tab + editor area |
-| `border` | `#2E2F33` | 1px dividers |
-| `text` | `#DCDCDC` | primary text |
-| `muted` | `#8A8D93` | inactive tabs, status bar |
-| `accent` | `#5B8DEF` | caret-adjacent highlights, active indicators |
+| UI stack | Our own: Win32 window + Direct2D/DirectWrite (`gfx`), immediate-mode painting with per-frame hit regions | GPUI cost 270–480 ms platform init + 200–300 ms gpui-kit init and a 62 MB exe. Same GPUI look, ~10× faster start |
+| Renderer | Software Direct2D target (`NOTEPAD_GPU=1` opts into hardware) | Creating a hardware target loads the GPU driver: ~400 ms cold. Editor frames are 1–2 ms in software |
+| Editor | Own (lite-Zed): ropey rope, transactional undo, multi-cursor, only visible lines laid out | gpui-component's editor targeted ≤50K lines; ours opens a 100 MB / 850K-line log |
+| Highlighting | tree-sitter (curated grammars, viewport-only queries) + a tiny line-based "lite" highlighter for SQL/INI/Batch/PowerShell/Log | The SQL grammar alone was 13 MB of tables |
+| Look | GPUI "Default Dark/Light" tokens, Cascadia Mono 13/20, 1px borders, radius 0, Windows caption buttons | Matches the previous app; mac traffic lights replaced by native-style buttons |
+| Persistence | Windows 11 Notepad model: tabs + unsaved edits always come back | Drafts in `%LOCALAPPDATA%\notepad-rs\recovery`, session in `%APPDATA%\notepad-rs` |
 
-Fonts: UI = system UI font (Segoe UI on Windows); editor/gutter = monospace
-(probe order ends at Consolas / Cascadia Mono — both ship with Windows).
-
-## Scope: what "mini Notepad++" means
-
-Keep (the Notepad++ soul):
-
-- Tabs (dirty dot, middle-click close) + session restore
-- Syntax highlighting (tree-sitter grammars, selected set)
-- Find / Replace (+ regex, incremental find) — Windows/Notepad++ shortcuts
-- Go-to-line, code folding, bookmarks
-- Word wrap toggle, show whitespace/EOL, indent guides
-- Column (Alt-drag) selection — signature Notepad++ move
-- Split view, zoom (Ctrl+wheel / Ctrl+±)
-- Status bar: Ln/Col, selection size, encoding, line ending, language
-- CRLF ↔ LF ↔ CR conversion, encoding conversion
-
-Cut for v1 (add only if genuinely missed): LSP, macros, plugins, FTP,
-hex mode, multi-file find/replace, document map, function list, own editor
-widget (unless the escape hatch below triggers).
-
-## The layer we own: documents, encoding, line endings
-
-`gpui-component`'s editor owns the rope internally and exposes text as
-`SharedString`. We wrap each `EditorState` in a `Document` that owns the
-file-level truth the editor doesn't:
-
-```text
-Document {
-    editor: Entity<EditorState>,
-    path: Option<PathBuf>,
-    encoding: Encoding,        // Utf8 | Utf8Bom | Utf16LeBom | Windows1252 | detected label
-    line_ending: LineEnding,   // Crlf | Lf | Cr (dominant, preserved per file)
-    dirty: bool,
-}
-```
-
-Rules:
-
-- **Open:** read bytes → detect BOM (UTF-8/UTF-16LE) → else try UTF-8 →
-  fall back to Windows-1252 (`encoding_rs`; ANSI codepage refinement later).
-- **Normalize in memory, restore on save:** detect dominant EOL, hand the
-  editor LF text, convert back to the file's EOL + encoding (+BOM) on save.
-  Never silently rewrite a file's encoding/EOL.
-- **Save:** encode from the editor's string; write atomically-ish
-  (temp file + rename when the path is writable) so a crash mid-save can't
-  truncate the original. Failure surfaces in the status bar, file untouched.
-
-This layer is also what makes the editor replaceable: if we ever drop
-`gpui-component`'s editor for our own GPUI element, `Document` survives.
-
-## Editor escape hatch (pre-agreed trigger)
-
-`gpui-component`'s editor is the fast path, not a marriage. Replace it with a
-custom GPUI element (ropey buffer + virtualized visible-line rendering +
-tree-sitter, byte offsets internally, UTF-16 only at the IME boundary) if
-any of these spike/Phase-2 checks fail:
-
-1. Cannot preserve/restore CRLF + encoding round-trip via the `Document` layer.
-2. Column selection or bookmarks can't be expressed acceptably.
-3. Large-file behavior (open/scroll/type in a ~100 MB log) is visibly bad —
-   note the base editor's own docs target roughly ≤50K lines.
-4. IME (CJK input) misbehaves on Windows.
-
-## Phases
-
-- **Phase 0 — Spike (built).** `gpui-kit` 0.13 hello-editor: window,
-  dark squared theme, tab-strip/status-bar chrome, one `Editor` preloaded
-  with Rust sample text. Verified on this machine: `cargo build` clean,
-  window opens titled `notepad-rs`, editor renders with tree-sitter Rust
-  highlighting. Typing-by-automation was inconclusive (another app kept
-  stealing foreground) — manual type/select/undo check still open.
-  Custom squared title bar is in: OS title bar gone, merged tab/title row,
-  square traffic lights at top-right (screenshot-verified; close via
-  `WM_CLOSE` exits cleanly — min/max/drag use the same platform hit-test
-  areas).
-- **Phase 1 — Real editor (built).** File open/save/save-as (dialogs,
-  CLI args, drag-drop), tabs in the title bar + dirty tracking (snapshot
-  compare on change), wrap toggle (Alt+Z), live status bar (Ln/Col,
-  selection size, language, encoding, EOL, wrap), `Ctrl+N/O/S/Shift+S/W/
-  Tab/Shift+Tab` bindings. Encoding/EOL round-trip is unit-tested
-  (byte-identical for UTF-8/CRLF, UTF-8 BOM, UTF-16LE BOM, Windows-1252,
-  CR). Screenshot-verified: multi-file launch, tab activation, Python +
-  CRLF detection. NOT yet verified by automation: native dialogs,
-  drag-drop, built-in editor find/replace (Ctrl+F) — keystroke automation
-  is unreliable on this machine. Still to do: goto-line overlay
-  (`set_cursor_position` API identified), dirty-close confirmation,
-  atomic save.
-- **Phase 2 — Documents done right (built).** Encoding/EOL round-trip tests
-  (byte-identical: UTF-8/CRLF, UTF-8 BOM, UTF-16LE BOM, Windows-1252, CR),
-  session restore (`%APPDATA%\notepad-rs\session.json`, paths+cursors+active),
-  crash-recovery drafts (`%LOCALAPPDATA%\notepad-rs\recovery\`, rebuilt
-  debounced, re-applied dirty on startup), settings (`settings.json`:
-  editor font size via Ctrl+=/-/0, session restore toggle), goto-line
-  overlay (Ctrl+G), dirty-close prompts (tab + window, drafts make
-  "close without saving" lossless), atomic save (temp+rename). Verified:
-  session restore across relaunch, 28px title bar + icon screenshots, exe
-  icon extraction. Not automation-verified: goto overlay interaction,
-  dirty prompts, draft restore.
-  Daily-use correction (final semantics — Windows 11 Notepad model):
-  every restart picks up where it left off (settings v3: session + draft
-  restore ON by default, toggleable in Settings), dirty state intact via
-  recovery drafts, and a **single instance** (named-pipe forwarding: every
-  launch adds tabs to the one window, never a new window per file). Close
-  prompts are custom in-app dialogs (Save / Don't Save / Cancel, squared
-  dark) — "Don't Save" discards the draft permanently; never a native OS
-  prompt. Verified end-to-end: forwarding, custom prompt, discard,
-  restore.
-- **Phase 3 — Notepad++ soul (built).** Own title bar (the component
-  TitleBar's Drag control-area swallowed all clicks on Windows — tabs and
-  controls were dead; replaced with a custom 28px row: Drag area on the
-  empty spacer only (Windows HTCAPTION → native drag loop + native
-  double-click maximize toggle; GPUI's `start_window_move` is a no-op and
-  `zoom_window` never restores on Windows), mac-style plain square traffic lights at the right
-  edge, no glyphs, brand-icon menu button). App menu + settings panel
-  (font size, theme Dark/Light with persisted `Palette`, session toggle).
-  Folding (widget `fold_all`/`unfold_all` via menu), bookmarks (gutter
-  decoration bars via `GutterDecorationCollection`, Ctrl+F2/F2/Shift+F2,
-  screenshot-verified), column selection (native in the widget, Alt+drag).
-  Darker grey palette. `windows_subsystem` GUI (no console; PE-verified).
-  Deferred: split view (widget is one entity per document — needs a second
-  synced editor, revisit if the widget grows a clone/view API).
-- **Phase 4 — Replace Notepad** *(ON HOLD — last, by user decision: daily-use
-  feedback first; only start when the editor is proven in real use)*: installer,
-  default-app registration (`.txt .log .md .json .ini …` via Settings-flow
-  ProgID `UserChoice`), `App Paths\notepad.exe` redirect so
-  `Win+R → notepad` opens ours, single-instance forwarding
-  (`notepad file.txt` lands as a tab in the running window).
-  **Never** overwrite `C:\Windows\System32\notepad.exe`.
-
-## Module layout (target)
+## Layers
 
 ```text
 src/
-  main.rs       entry: gpui-kit app, theme setup, open_window, CLI args
-  app.rs        window view: tab strip + editor area + status bar layout
-  document.rs   Document { editor entity, path, encoding, EOL, dirty }
-  encoding.rs   BOM/codepage detection, decode/encode (encoding_rs)
-  session.rs    restore tabs/cursor; recovery drafts
-  settings.rs   JSON settings load/save
-  theme.rs      squared-dark tokens (radius 0, palette, fonts, density)
+  main.rs          entry: single instance, window, app, message loop
+  text/            platform-independent core
+    buffer.rs      rope + selections + transactional undo/redo + edit log
+    encoding.rs    UTF-8 (+BOM) / UTF-16 LE+BE / Windows-1252 + EOL, one-pass decode
+    syntax.rs      language registry, incremental tree-sitter, viewport highlighting
+    lite.rs        line-based highlighter for grammar-less languages
+    search.rs      plain / case / whole word / regex find + replace
+  editor/
+    mod.rs         editing model: multi-cursor ops, folds, bookmarks, search state
+    view.rs        line layout cache, paint, hit test, vertical movement, scrolling
+  gfx/mod.rs       Direct2D/DirectWrite renderer (our tiny "GPUI"), DIP units
+  ui/              theme tokens, text input widget
+  platform/        Win32: window + input + custom frame, clipboard, dialogs, single instance
+  app/
+    mod.rs         App (platform Handler): tabs, input routing, commands
+    commands.rs    one table → keymap, menus, command palette
+    document.rs    file I/O, encoding/EOL, atomic save, external-change reload
+    session.rs     settings.ini, session.txt, recovery drafts, GPUI-era migration
+    chrome.rs      title bar (menus, tabs, caption buttons), status bar
+    overlays.rs    menus, find/replace bar, palette, go to line, prompt
 ```
 
-Spike keeps everything in `main.rs` until Phase 1 splits it.
+Rules that keep it fast and correct:
 
-## Keyboard map target (Notepad++ conventions)
+- **Viewport-only work.** Layouts, highlighting, smart highlight and bracket
+  matching only touch visible lines. Lines over 4K chars are laid out in a
+  window around the horizontal scroll.
+- **One edit path.** Every change is `Buffer::transact` → one undo step →
+  edit log → tree-sitter `Tree::edit`, fold/bookmark shifting.
+- **No re-entrancy.** The app lives in a `RefCell`; anything that pumps
+  messages (file dialogs, `DestroyWindow`) runs through `window::defer`.
+- **Startup is parallel.** Fonts and the active tab's tree-sitter compile +
+  parse run on background threads while the window and render target are
+  created. The icon is raw BGRA (no WIC/COM).
+- **Never block typing.** Recovery drafts write from an O(1) rope clone on a
+  background thread (synchronously only on exit/shutdown).
 
-`Ctrl+N/O/S/Shift+S/W/Tab/F/H/G`, `F3`/`Shift+F3` find next/prev,
-`Ctrl+F2` bookmark, `F2` next bookmark, `Alt+drag` column select,
-`Ctrl+±/0` zoom reset, `Ctrl+A` select all. Editor-internal keys
-(undo/redo/arrows/Home/End/word-jumps) come from the widget.
+## Performance (measured, Ryzen desktop, noisy)
 
-## Risks
+| | GPUI version | Now |
+| --- | --- | --- |
+| Process start → window shown | 580–880 ms | 75–150 ms |
+| Exe size | 62 MB | 22.5 MB |
+| 10 MB log open | slow (widget limit) | ~110–170 ms |
+| 100 MB / 850K lines open | not practical | ~0.45–1 s (load ≈ 210 ms) |
+| Frame (paint + present) | — | median 1.5–1.8 ms |
 
-- **API churn:** `gpui-kit`/`gpui-component` move fast (0.13 now, breaking
-  minors). Mitigate: pin versions, commit `Cargo.lock`, keep editor usage
-  behind `Document` so a swap is local.
-- **Editor ceiling:** ~50K-line guidance in the base editor docs; validate
-  with a big log in Phase 1 before falling in love.
-- **Build weight:** first GPUI build is slow and toolchain-sensitive
-  (MSVC + Windows SDK). Phase 0 proves the machine before anything else.
-- **IME:** must be hand-tested with a CJK IME in Phase 1; can't be unit-tested.
+`NOTEPAD_PROFILE=1` prints startup markers to stderr; `NOTEPAD_INSTANCE=x`
+runs an isolated instance (own mutex/window class) for testing.
+
+## Scope
+
+Keep (the Notepad++ soul): tabs + session restore, syntax highlighting,
+find/replace (regex, incremental), go to line, folding, bookmarks,
+column (Alt+drag) selection, multi-cursor, word wrap, whitespace view,
+zoom, encoding/EOL preservation and conversion, external-change reload.
+
+Lite-Zed touches: command palette (Ctrl+Shift+P), Ctrl+D next occurrence,
+move/duplicate lines, smart indent, comment toggle, settings as a file
+(Ctrl+, opens `settings.ini`; saving applies it).
+
+Out (add only if genuinely missed): LSP, plugins, macros, split view,
+multi-file find, minimap, tab drag-reorder.
+
+## Phase 4 — replace Notepad (on hold)
+
+Installer, default-app registration, `App Paths\notepad.exe` redirect.
+**Never** overwrite `C:\Windows\System32\notepad.exe`.
+
+## History
+
+Phases 0–3 were built on GPUI + gpui-component (commit `e278486`, branch
+`main`). The native rewrite is on `native-rewrite`.

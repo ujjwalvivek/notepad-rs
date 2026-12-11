@@ -93,7 +93,8 @@ pub static COMMANDS: &[CommandInfo] = cmds! {
     Open, "Open File…", ["ctrl+o"];
     Save, "Save", ["ctrl+s"];
     SaveAs, "Save As…", ["ctrl+shift+s"];
-    SaveAll, "Save All", ["ctrl+alt+s"];
+    // No Ctrl+Alt binding: that is AltGr on many layouts (AltGr+S = "ś").
+    SaveAll, "Save All", [];
     CloseTab, "Close Tab", ["ctrl+w", "ctrl+f4"];
     CloseOtherTabs, "Close Other Tabs", [];
     ReopenClosed, "Reopen Closed Tab", ["ctrl+shift+t"];
