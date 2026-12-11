@@ -12,6 +12,8 @@ pub mod session;
 mod chrome;
 mod command_bar;
 mod input;
+mod folder;
+mod markdown;
 mod motion;
 mod overlays;
 mod welcome;
@@ -48,6 +50,10 @@ const TIMER_STATUS: usize = 4;
 const TIMER_RAIL: usize = 5;
 const TIMER_RAIL_DWELL: usize = 6;
 const TIMER_ANIM: usize = 7;
+const TIMER_JOB: usize = 8;
+
+/// Brand mark (raw premultiplied BGRA, 128 px): rail header + welcome page.
+pub(crate) static BRAND: &[u8] = include_bytes!("../../assets/brand/icon-128.bgra");
 /// Pointer within this many DIPs of the left edge reveals the rail.
 pub const RAIL_EDGE: f32 = 8.0;
 
@@ -59,6 +65,8 @@ pub enum StatusItem {
     Encoding,
     Eol,
     Zoom,
+    /// Informational (lines, size, read-only): not clickable.
+    Info,
 }
 
 /// Something clickable, recorded during paint.
@@ -75,10 +83,20 @@ pub enum Target {
     /// The split pair's unsplit button in the rail.
     Unsplit,
     WelcomeAction(usize),
+    /// Rail section header (0 = open files, 1 = folder): collapse toggle.
+    RailSection(u8),
+    CloseFolder,
+    RailOpenFolder,
+    RailFilter,
+    /// Header eye chip (markdown preview).
+    PreviewToggle,
+    TreeRow(usize),
+    /// The markdown preview pane, and its close button.
+    Preview,
+    PreviewClose,
     CmdPill,
     RailPanel,
     RailPin,
-    RailOpen,
     RailRecent(usize),
     FindPanel,
     Caption,
@@ -115,6 +133,8 @@ pub enum Focus {
     Find,
     Replace,
     Bar,
+    /// The rail's filter box.
+    RailFilter,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -214,6 +234,22 @@ pub struct App {
     /// Most recently used doc ids (command bar order).
     mru: Vec<u64>,
     motion: motion::Motion,
+    /// Caret / scroll of recently closed files.
+    positions: Vec<(PathBuf, usize, usize)>,
+    /// Rail's Folder view.
+    pub folder: Option<folder::FolderTree>,
+    pub open_collapsed: bool,
+    pub folder_collapsed: bool,
+    /// Find-in-folder running in the background.
+    folder_search: Option<std::sync::mpsc::Receiver<folder::SearchDone>>,
+    /// Markdown preview beside a .md file.
+    pub md_preview: bool,
+    preview_ratio: f32,
+    md_cache: Option<markdown::Cache>,
+    /// Folder rows as last painted (hit targets index into this).
+    tree_rows: Vec<folder::TreeRow>,
+    tree_scroll: f32,
+    pub rail_filter: TextInput,
     title_cache: String,
     first_frame: bool,
     hwnd: HWND,
@@ -316,6 +352,17 @@ impl App {
             rail_dwell: false,
             mru: Vec::new(),
             motion: motion::Motion::default(),
+            positions: Vec::new(),
+            folder: None,
+            open_collapsed: false,
+            folder_collapsed: false,
+            folder_search: None,
+            md_preview: false,
+            preview_ratio: 0.5,
+            md_cache: None,
+            tree_rows: Vec::new(),
+            tree_scroll: 0.0,
+            rail_filter: TextInput::new("Filter files"),
             title_cache: String::new(),
             first_frame: false,
             hwnd,
@@ -393,7 +440,12 @@ impl App {
         }
         let id = self.new_id();
         match Document::open(id, path, self.settings.wrap) {
-            Ok(doc) => {
+            Ok(mut doc) => {
+                if let Some((_, caret, scroll)) = self.positions.iter().find(|(p, _, _)| same_file(p, path)) {
+                    let len = doc.editor.buffer.len_chars();
+                    doc.editor.set_caret((*caret).min(len));
+                    doc.editor.scroll.line = (*scroll).min(doc.editor.buffer.len_lines().saturating_sub(1));
+                }
                 let replace_blank = self.docs.len() == 1 && self.is_blank(0);
                 if replace_blank {
                     self.docs[0] = doc;
@@ -415,6 +467,8 @@ impl App {
 
     fn restore(&mut self, cli: &[PathBuf]) {
         let session = Session::load();
+        self.positions = session.positions.clone();
+        self.folder = session.folder.clone().filter(|f| f.is_dir()).map(folder::FolderTree::new);
         if self.settings.restore_session {
             for tab in &session.tabs {
                 self.restore_tab(tab);
@@ -497,7 +551,7 @@ impl App {
         let restore = self.settings.restore_session;
         for doc in &mut self.docs {
             let dirty = doc.is_dirty();
-            if doc.welcome || (doc.path.is_none() && !dirty) {
+            if doc.read_only() || (doc.path.is_none() && !dirty) {
                 continue;
             }
             let draft = if dirty && restore {
@@ -526,7 +580,7 @@ impl App {
             let mut idx = 0;
             let mut count = 0;
             for (i, doc) in self.docs.iter().enumerate() {
-                if doc.welcome || (doc.path.is_none() && !doc.is_dirty()) {
+                if doc.read_only() || (doc.path.is_none() && !doc.is_dirty()) {
                     continue;
                 }
                 if i == self.active {
@@ -540,7 +594,13 @@ impl App {
             let r = p.rcNormalPosition;
             [r.left, r.top, r.right, r.bottom, p.showCmd as i32]
         });
-        let session = Session { active: active_path_index, tabs, window };
+        let session = Session {
+            active: active_path_index,
+            tabs,
+            window,
+            folder: self.folder.as_ref().map(|f| f.root.clone()),
+            positions: self.positions.clone(),
+        };
         session.save();
         session::prune_drafts(&keep);
     }
@@ -637,6 +697,7 @@ impl App {
     fn close_tab(&mut self, host: &Host, i: usize) {
         let doc = self.docs.remove(i);
         if let Some(p) = doc.path {
+            self.remember_position(&p, doc.editor.primary_sel().head, doc.editor.scroll.line);
             self.closed.push(p);
         }
         if self.docs.is_empty() {
@@ -743,6 +804,9 @@ impl App {
     }
 
     fn check_external_changes(&mut self) {
+        if let Some(tree) = &mut self.folder {
+            tree.refresh();
+        }
         let mut reloaded = Vec::new();
         let mut conflicts = Vec::new();
         for d in &mut self.docs {
@@ -777,6 +841,9 @@ impl App {
 
     /// Advance tweens toward the current UI state; apply smooth scroll.
     fn step_motion(&mut self) {
+        if self.focus == Focus::RailFilter && !self.rail_visible() {
+            self.focus = Focus::Editor;
+        }
         use motion::{OVERLAY_SECS, RAIL_SECS};
         let m = &mut self.motion;
         if self.rail_pinned {
@@ -815,6 +882,137 @@ impl App {
             let (gfx, theme) = (&self.gfx, &self.theme);
             self.docs[i].editor.scroll_by(gfx, theme, step);
         }
+    }
+
+    /// Folder find-in-folder searches: the open folder, else the active file's.
+    pub(super) fn search_root(&self) -> Option<PathBuf> {
+        self.folder.as_ref().map(|f| f.root.clone()).or_else(|| self.doc().path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf)))
+    }
+
+    pub(super) fn start_folder_search(&mut self, host: &Host, query: String) {
+        let Some(root) = self.search_root() else {
+            self.set_status("Open a folder (or a file inside one) to search it".into());
+            return;
+        };
+        self.set_status(format!("Searching {}…", root.display()));
+        self.folder_search = Some(folder::search(root, query, self.find.opts.clone()));
+        host.set_timer(TIMER_JOB, 60);
+    }
+
+    fn poll_folder_search(&mut self, host: &Host) {
+        let Some(rx) = &self.folder_search else {
+            host.kill_timer(TIMER_JOB);
+            return;
+        };
+        let done = match rx.try_recv() {
+            Ok(done) => done,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(_) => {
+                self.folder_search = None;
+                host.kill_timer(TIMER_JOB);
+                return;
+            }
+        };
+        self.folder_search = None;
+        host.kill_timer(TIMER_JOB);
+        let (text, map) = folder::render(&done);
+        let mut editor = crate::editor::Editor::new(&text, syntax::by_id("results").unwrap_or(syntax::plain()));
+        editor.wrap = false;
+        editor.update_search(&done.query, &self.find.opts);
+        let label = format!("Search: {}", done.query);
+        // One results tab, reused like Zed's project search.
+        let i = match self.docs.iter().position(|d| d.results.is_some()) {
+            Some(i) => i,
+            None => {
+                let id = self.new_id();
+                self.docs.push(Document::untitled(id, 0, false));
+                self.docs.len() - 1
+            }
+        };
+        let doc = &mut self.docs[i];
+        doc.editor = editor;
+        doc.results = Some(map);
+        doc.label = Some(label);
+        self.active = i;
+        self.focus = Focus::Editor;
+        self.status = None;
+        if done.hits.is_empty() {
+            self.set_status("No matches in folder".into());
+        }
+        // Caret on the first result.
+        if self.docs[i].editor.buffer.len_lines() > 3 {
+            let pos = self.docs[i].editor.buffer.rope.line_to_char(3);
+            self.docs[i].editor.set_caret(pos);
+        }
+        host.invalidate();
+    }
+
+    /// Results tab: open the match under the caret.
+    pub(super) fn open_result(&mut self) -> bool {
+        let doc = &self.docs[self.active];
+        let Some(map) = &doc.results else { return false };
+        let line = doc.editor.caret_line_col().0;
+        let Some(Some((path, ln, col))) = map.get(line).cloned() else { return false };
+        if !self.open_path(&path) {
+            return true;
+        }
+        let ed = &mut self.docs[self.active].editor;
+        let ln = ln.min(ed.buffer.len_lines().saturating_sub(1));
+        let pos = ed.buffer.rope.line_to_char(ln) + col.min(ed.buffer.line_len(ln));
+        ed.set_caret(pos);
+        self.reveal(true);
+        true
+    }
+
+    pub(super) fn preview_active(&self) -> bool {
+        self.md_preview && self.split.is_none() && self.docs[self.active].editor.lang.id == "markdown"
+    }
+
+    fn paint_preview(&mut self, rect: Rect) {
+        self.gfx.fill(rect, self.theme.editor_bg);
+        let i = self.active;
+        let version = self.docs[i].editor.buffer.version();
+        let width = (rect.w - 56.0).max(80.0);
+        let valid = self.md_cache.as_ref().map(|c| c.valid(&self.gfx, &self.theme, width, version)).unwrap_or(false);
+        if !valid {
+            let text = self.docs[i].editor.buffer.rope.to_string();
+            let base = self.docs[i].path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf));
+            self.md_cache = Some(markdown::Cache::build(&self.gfx, &self.theme, &text, width, version, base.as_deref()));
+        }
+        // Follow the editor's scroll position.
+        let ed = &self.docs[i].editor;
+        let span = ed.visible_line_count().saturating_sub(ed.viewport_rows(&self.gfx)).max(1);
+        let frac = (ed.display_index(ed.scroll.line) as f32 / span as f32).clamp(0.0, 1.0);
+        let cache = self.md_cache.as_ref().unwrap();
+        let scroll = frac * (cache.total_height() - rect.h).max(0.0);
+        cache.paint(&self.gfx, &self.theme, rect, scroll);
+    }
+
+    /// Rail filter: open first match (open files, then folder files).
+    pub(super) fn rail_filter_open(&mut self) {
+        let q = self.rail_filter.text().to_lowercase();
+        if q.is_empty() {
+            return;
+        }
+        if let Some(i) = self.docs.iter().position(|d| d.title().to_lowercase().contains(&q)) {
+            self.active = i;
+        } else if let Some(row) = self.tree_rows.iter().find(|r| !r.is_dir).cloned() {
+            self.open_path(&row.path);
+        } else {
+            return;
+        }
+        self.rail_filter.set("");
+        self.focus = Focus::Editor;
+        if !self.rail_pinned {
+            self.rail_open = false;
+        }
+    }
+
+    /// Remember where a closed file's caret was (reopen lands there).
+    fn remember_position(&mut self, path: &Path, caret: usize, scroll: usize) {
+        self.positions.retain(|(p, _, _)| !same_file(p, path));
+        self.positions.insert(0, (path.to_path_buf(), caret, scroll));
+        self.positions.truncate(session::MAX_POSITIONS);
     }
 
     /// Keep the most-recently-used order (command bar file list).
@@ -879,12 +1077,17 @@ impl App {
     /// (focused pane, Some((other pane, divider hit area)) when split).
     fn pane_rects(&self) -> (Rect, Option<(Rect, Rect)>) {
         let a = self.content_rect();
-        let Some(sp) = &self.split else { return (a, None) };
-        let lw = (a.w * sp.ratio).round().clamp(160.0_f32.min(a.w / 2.0), (a.w - 160.0).max(a.w / 2.0));
+        let ratio = match &self.split {
+            Some(sp) => sp.ratio,
+            None if self.preview_active() => self.preview_ratio,
+            None => return (a, None),
+        };
+        let focus_right = self.split.as_ref().map(|s| s.focus_right).unwrap_or(false);
+        let lw = (a.w * ratio).round().clamp(160.0_f32.min(a.w / 2.0), (a.w - 160.0).max(a.w / 2.0));
         let left = Rect::new(a.x, a.y, lw, a.h);
         let right = Rect::new(a.x + lw + 1.0, a.y, (a.w - lw - 1.0).max(0.0), a.h);
         let divider = Rect::new(a.x + lw - 3.0, a.y, 7.0, a.h);
-        if sp.focus_right { (right, Some((left, divider))) } else { (left, Some((right, divider))) }
+        if focus_right { (right, Some((left, divider))) } else { (left, Some((right, divider))) }
     }
 
     /// The focused editor's rect.
@@ -965,6 +1168,13 @@ impl App {
 
     fn paint_other_pane(&mut self) {
         let Some((rect, divider)) = self.pane_rects().1 else { return };
+        if self.preview_active() {
+            self.paint_preview(rect);
+            self.gfx.fill(Rect::new(rect.x - 1.0, rect.y, 1.0, rect.h), self.theme.border);
+            self.hits.push((rect, Target::Preview));
+            self.hits.push((divider, Target::Divider));
+            return;
+        }
         let opts = PaintOpts { focused: false, caret_on: false, show_whitespace: self.settings.show_whitespace, mouse: self.mouse };
         let other_welcome = self.split.as_ref().and_then(|s| self.docs.iter().find(|d| d.id == s.other)).map(|d| d.welcome).unwrap_or(false);
         if other_welcome {
@@ -972,6 +1182,7 @@ impl App {
         } else {
             self.with_other_pane(|ed, gfx, theme| {
                 ed.layout_view(gfx, rect);
+                ed.view.bleed = (HEADER_H, FOOTER_H);
                 ed.paint(gfx, theme, &opts);
             });
         }
@@ -1011,8 +1222,8 @@ impl App {
         use Command::*;
         self.menu = None;
         let i = self.active;
-        // The welcome page is not text: editing / saving commands do nothing.
-        if self.docs[i].welcome
+        // Generated pages (welcome, results) are read-only.
+        if self.docs[i].read_only()
             && matches!(
                 cmd,
                 Save | SaveAs | Undo | Redo | Cut | Paste | Find | Replace | FindNext | FindPrev | GotoLine | ToggleComment
@@ -1288,7 +1499,10 @@ impl App {
                 self.settings.restore_session = !self.settings.restore_session;
                 self.settings.save();
             }
-            ToggleSplit => self.toggle_split(),
+            ToggleSplit => {
+                self.md_preview = false;
+                self.toggle_split();
+            }
             FocusOtherPane => self.focus_other_pane(),
             OpenSettingsFile => {
                 self.settings.save();
@@ -1308,6 +1522,47 @@ impl App {
                 ed.view.invalidate();
             }
             About => self.open_welcome(),
+            OpenFolder => {
+                let hwnd = self.hwnd;
+                let dir = self.folder.as_ref().map(|f| f.root.clone()).or_else(|| self.doc().path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf)));
+                window::defer(move || {
+                    if let Some(root) = dialogs::pick_folder(hwnd, dir.as_deref()) {
+                        window::with(|app: &mut App, host| {
+                            app.folder = Some(folder::FolderTree::new(root));
+                            app.folder_collapsed = false;
+                            if !app.rail_pinned {
+                                app.rail_open = true;
+                            }
+                            app.schedule_persist(host);
+                            host.invalidate();
+                        });
+                    }
+                });
+            }
+            FindInFolder => self.open_bar("#"),
+            ToggleMarkdownPreview => {
+                self.md_preview = !self.md_preview;
+                if self.md_preview {
+                    self.split = None;
+                    if self.docs[i].editor.lang.id != "markdown" {
+                        self.set_status("Markdown preview shows beside .md files".into());
+                        host.set_timer(TIMER_STATUS, 2500);
+                    }
+                }
+            }
+            CopyPath => match self.doc().path.clone() {
+                Some(p) => {
+                    clipboard::set(self.hwnd, &p.display().to_string());
+                    self.set_status("Path copied".into());
+                    host.set_timer(TIMER_STATUS, 1500);
+                }
+                None => self.set_status("Not saved to a file yet".into()),
+            },
+            RevealInExplorer => {
+                if let Some(p) = self.doc().path.clone() {
+                    let _ = std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn();
+                }
+            }
             ReopenWithEncoding(enc) => {
                 if self.doc().is_dirty() {
                     self.set_status("Save or undo your changes before reopening with another encoding".into());
@@ -1465,6 +1720,7 @@ impl App {
                 }
             }
             Event::Timer(TIMER_ANIM) => host.invalidate(),
+            Event::Timer(TIMER_JOB) => self.poll_folder_search(host),
             Event::Timer(TIMER_RAIL_DWELL) => {
                 host.kill_timer(TIMER_RAIL_DWELL);
                 // Either the last event or the real cursor (leaving the client
@@ -1527,6 +1783,7 @@ impl App {
         let er = self.editor_rect();
         let i = self.active;
         self.docs[i].editor.layout_view(&self.gfx, er);
+        self.docs[i].editor.view.bleed = (HEADER_H, FOOTER_H);
         if self.find.open {
             self.run_search();
         }
@@ -1547,9 +1804,17 @@ impl App {
         }
         self.paint_other_pane();
 
-        // Canvas bands (drawn after the text so they cover overscroll).
-        self.gfx.fill(Rect::new(0.0, 0.0, w, HEADER_H), self.theme.editor_bg);
-        self.gfx.fill(Rect::new(0.0, h - FOOTER_H, w, FOOTER_H), self.theme.editor_bg);
+        // No bands: text flows to the edges and softly fades out under the
+        // floating chips.
+        let bg = self.theme.editor_bg;
+        let steps = 9;
+        for k in 0..steps {
+            let f = 1.0 - k as f32 / steps as f32;
+            let top_h = HEADER_H / steps as f32;
+            let bot_h = FOOTER_H / steps as f32;
+            self.gfx.fill(Rect::new(0.0, k as f32 * top_h, w, top_h + 0.5), bg.alpha(0.94 * f));
+            self.gfx.fill(Rect::new(0.0, h - (k as f32 + 1.0) * bot_h, w, bot_h + 0.5), bg.alpha(0.94 * f));
+        }
         self.paint_header(host);
         self.paint_footer();
         if self.find.open {

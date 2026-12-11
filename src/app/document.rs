@@ -23,6 +23,10 @@ pub struct Document {
     pub draft_version: u64,
     /// The welcome / about page (not a file, not saved in the session).
     pub welcome: bool,
+    /// Find-in-folder results: per buffer line, the match it points to.
+    pub results: Option<Vec<Option<(PathBuf, usize, usize)>>>,
+    /// Title override for generated pages ("Search: …").
+    pub label: Option<String>,
 }
 
 fn mtime(path: &Path) -> Option<SystemTime> {
@@ -45,6 +49,8 @@ impl Document {
             draft: format!("draft-{}-{id}.txt", std::process::id()),
             draft_version: 0,
             welcome: false,
+            results: None,
+            label: None,
         }
     }
 
@@ -73,12 +79,27 @@ impl Document {
             draft: format!("draft-{}-{id}.txt", std::process::id()),
             draft_version: 0,
             welcome: false,
+            results: None,
+            label: None,
         })
+    }
+
+    /// Generated pages (welcome, search results) can't be edited or saved.
+    pub fn read_only(&self) -> bool {
+        self.welcome || self.results.is_some()
+    }
+
+    /// The file on disk has the read-only attribute.
+    pub fn disk_read_only(&self) -> bool {
+        self.path.as_ref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.permissions().readonly()).unwrap_or(false)
     }
 
     pub fn title(&self) -> String {
         if self.welcome {
             return "Welcome".into();
+        }
+        if let Some(l) = &self.label {
+            return l.clone();
         }
         match &self.path {
             Some(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string()),

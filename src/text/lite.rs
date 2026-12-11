@@ -16,6 +16,8 @@ pub struct LiteSpec {
     pub variables: bool,
     /// Multi-line comment markers (`/* */`, `<# #>`).
     pub block: Option<(&'static str, &'static str)>,
+    /// Find-in-folder results page.
+    pub results: bool,
 }
 
 pub static SQL: LiteSpec = LiteSpec {
@@ -33,9 +35,10 @@ pub static SQL: LiteSpec = LiteSpec {
     log: false,
     variables: false,
     block: Some(("/*", "*/")),
+    results: false,
 };
 
-pub static INI: LiteSpec = LiteSpec { comments: &[";", "#"], keywords: &["true", "false", "yes", "no", "on", "off"], case_insensitive: true, ini: true, log: false, variables: false, block: None };
+pub static INI: LiteSpec = LiteSpec { comments: &[";", "#"], keywords: &["true", "false", "yes", "no", "on", "off"], case_insensitive: true, ini: true, log: false, variables: false, block: None, results: false };
 
 pub static BATCH: LiteSpec = LiteSpec {
     comments: &["rem ", "::", "@rem "],
@@ -48,6 +51,7 @@ pub static BATCH: LiteSpec = LiteSpec {
     log: false,
     variables: true,
     block: None,
+    results: false,
 };
 
 pub static POWERSHELL: LiteSpec = LiteSpec {
@@ -61,9 +65,12 @@ pub static POWERSHELL: LiteSpec = LiteSpec {
     log: false,
     variables: true,
     block: Some(("<#", "#>")),
+    results: false,
 };
 
-pub static LOG: LiteSpec = LiteSpec { comments: &[], keywords: &[], case_insensitive: false, ini: false, log: true, variables: false, block: None };
+pub static RESULTS: LiteSpec = LiteSpec { comments: &[], keywords: &[], case_insensitive: false, ini: false, log: false, variables: false, block: None, results: true };
+
+pub static LOG: LiteSpec = LiteSpec { comments: &[], keywords: &[], case_insensitive: false, ini: false, log: true, variables: false, block: None, results: false };
 
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
@@ -135,6 +142,17 @@ pub fn highlight_line_state(line: &str, spec: &LiteSpec, in_block: bool) -> (Vec
 pub fn highlight_line(line: &str, spec: &LiteSpec) -> Vec<(usize, usize, Token)> {
     let chars: Vec<char> = line.chars().collect();
     let n = chars.len();
+    if spec.results {
+        if line.starts_with("Search ") {
+            return vec![(0, n, Token::Comment)];
+        }
+        if line.starts_with("  ") {
+            let digits_end = chars.iter().position(|c| *c == ':').unwrap_or(0);
+            let digits_start = chars.iter().position(|c| !c.is_whitespace()).unwrap_or(0);
+            return if digits_end > digits_start { vec![(digits_start, digits_end + 1, Token::Number)] } else { Vec::new() };
+        }
+        return if n > 0 { vec![(0, n, Token::Tag)] } else { Vec::new() };
+    }
     let mut out = Vec::new();
     let lower: String = line.to_lowercase();
     let lower_chars: Vec<char> = lower.chars().collect();

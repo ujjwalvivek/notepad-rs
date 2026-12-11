@@ -2,11 +2,10 @@
 //! and from "Welcome / About" (command bar, View menu).
 
 use super::commands::{self, Command};
-use super::{App, Target};
+use super::{App, Target, BRAND};
 use crate::gfx::{Align, Font, Icon, Rect};
 use crate::text::syntax;
 
-static BRAND: &[u8] = include_bytes!("../../assets/brand/icon-128.bgra");
 
 /// Start actions shown on the page.
 pub const ACTIONS: &[(Icon, &str, Command)] = &[

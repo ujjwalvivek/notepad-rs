@@ -13,6 +13,7 @@ pub const MENU_BAR: &[(&str, &[Option<Command>])] = &[
         &[
             Some(NewTab),
             Some(Open),
+            Some(OpenFolder),
             None,
             Some(Save),
             Some(SaveAs),
@@ -40,6 +41,7 @@ pub const MENU_BAR: &[(&str, &[Option<Command>])] = &[
             None,
             Some(Find),
             Some(Replace),
+            Some(FindInFolder),
             Some(FindNext),
             Some(FindPrev),
             Some(GotoLine),
@@ -79,6 +81,7 @@ pub const MENU_BAR: &[(&str, &[Option<Command>])] = &[
             None,
             Some(ToggleWrap),
             Some(ToggleWhitespace),
+            Some(ToggleMarkdownPreview),
             Some(ToggleTheme),
             None,
             Some(ZoomIn),
@@ -146,6 +149,7 @@ impl App {
         let items: Vec<MenuEntry> = match kind {
             MenuKind::Status(StatusItem::Language) => syntax::LANGS
                 .iter()
+                .filter(|l| l.id != "results")
                 .map(|l| custom(l.name.to_string(), SetLanguage(l.id), l.id == doc.editor.lang.id))
                 .collect(),
             MenuKind::Status(StatusItem::Indent) => {
@@ -186,6 +190,9 @@ impl App {
                 self.entry(CloseTab),
                 self.entry(CloseOtherTabs),
                 self.entry(ReopenClosed),
+                App::sep(),
+                self.entry(CopyPath),
+                self.entry(RevealInExplorer),
                 App::sep(),
                 self.entry(Save),
                 self.entry(SaveAs),

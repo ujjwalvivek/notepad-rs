@@ -62,6 +62,33 @@ impl App {
                     return true;
                 }
             }
+            Focus::RailFilter => {
+                let handled = match k {
+                    VK_ESCAPE => {
+                        self.rail_filter.set("");
+                        self.focus = Focus::Editor;
+                        true
+                    }
+                    VK_RETURN => {
+                        self.rail_filter_open();
+                        true
+                    }
+                    _ => match self.rail_filter.key(self.hwnd, vk, mods) {
+                        InputKey::Changed => {
+                            self.rail_scroll = 0.0;
+                            self.tree_scroll = 0.0;
+                            true
+                        }
+                        InputKey::Handled => true,
+                        InputKey::Ignored => false,
+                    },
+                };
+                if handled {
+                    self.bump_caret(host);
+                    host.invalidate();
+                    return true;
+                }
+            }
             Focus::Find | Focus::Replace => {
                 let in_replace = self.focus == Focus::Replace;
                 let handled = match k {
@@ -116,11 +143,16 @@ impl App {
             }
             Focus::Editor => {}
         }
+        if self.focus == Focus::Editor && k == VK_RETURN && self.docs[self.active].results.is_some() {
+            self.open_result();
+            host.invalidate();
+            return true;
+        }
         if let Some(cmd) = commands::lookup(vk, mods) {
             self.exec(host, cmd);
             return true;
         }
-        if self.focus == Focus::Editor && !self.docs[self.active].welcome && self.editor_key(host, k, mods) {
+        if self.focus == Focus::Editor && self.editor_key(host, k, mods) {
             self.bump_caret(host);
             self.schedule_persist(host);
             host.invalidate();
@@ -189,6 +221,9 @@ impl App {
     fn editor_key(&mut self, host: &mut Host, k: VIRTUAL_KEY, mods: Mods) -> bool {
         let i = self.active;
         self.layout_editor();
+        if self.docs[i].read_only() && matches!(k, VK_BACK | VK_DELETE | VK_RETURN | VK_TAB) {
+            return true;
+        }
         let (gfx, theme) = (&self.gfx, &self.theme);
         let ed = &mut self.docs[i].editor;
         let (shift, ctrl) = (mods.shift, mods.ctrl);
@@ -279,12 +314,17 @@ impl App {
                 }
                 self.refilter_bar();
             }
+            Focus::RailFilter => {
+                self.rail_filter.char(c);
+                self.rail_scroll = 0.0;
+                self.tree_scroll = 0.0;
+            }
             Focus::Find => {
                 self.find.query.char(c);
                 self.search_incremental();
             }
             Focus::Replace => self.find.replacement.char(c),
-            Focus::Editor if self.docs[self.active].welcome => {}
+            Focus::Editor if self.docs[self.active].read_only() => {}
             Focus::Editor => {
                 let mut buf = [0u8; 4];
                 let s = c.encode_utf8(&mut buf).to_string();
@@ -383,7 +423,6 @@ impl App {
             (Target::PaneClose(other), Button::Left) => self.close_pane(other),
             (Target::CmdPill, Button::Left) => self.open_bar(""),
             (Target::RailPin, Button::Left) => self.exec(host, Command::ToggleRail),
-            (Target::RailOpen, Button::Left) => self.exec(host, Command::Open),
             (Target::RailRecent(k), Button::Left) => {
                 if k < self.closed.len() {
                     let p = self.closed.remove(k);
@@ -392,6 +431,36 @@ impl App {
             }
             (Target::RailPanel | Target::FindPanel, _) => {}
             (Target::Unsplit, Button::Left) => self.close_pane(true),
+            (Target::RailSection(0), Button::Left) => self.open_collapsed = !self.open_collapsed,
+            (Target::RailSection(_), Button::Left) => self.folder_collapsed = !self.folder_collapsed,
+            (Target::CloseFolder, Button::Left) => {
+                self.folder = None;
+                self.schedule_persist(host);
+            }
+            (Target::RailOpenFolder, Button::Left) => self.exec(host, Command::OpenFolder),
+            (Target::RailFilter, Button::Left) => {
+                self.focus = Focus::RailFilter;
+                self.rail_filter.click(x, mods.shift, clicks);
+            }
+            (Target::PreviewToggle, Button::Left) => self.exec(host, Command::ToggleMarkdownPreview),
+            (Target::PreviewClose, Button::Left) => self.md_preview = false,
+            (Target::Preview, _) => {}
+            (Target::TreeRow(k), Button::Left) => {
+                if let Some(row) = self.tree_rows.get(k).cloned() {
+                    if row.is_dir {
+                        if let Some(tree) = &mut self.folder {
+                            tree.toggle(&row.path);
+                        }
+                    } else {
+                        self.open_path(&row.path);
+                        self.focus = Focus::Editor;
+                        if !self.rail_pinned {
+                            self.rail_open = false;
+                        }
+                        self.schedule_persist(host);
+                    }
+                }
+            }
             (Target::WelcomeAction(k), Button::Left) => {
                 if let Some((_, _, cmd)) = super::welcome::ACTIONS.get(k) {
                     self.exec(host, *cmd);
@@ -438,6 +507,11 @@ impl App {
                 let i = self.active;
                 let (gfx, theme) = (&self.gfx, &self.theme);
                 self.docs[i].editor.mouse_down(gfx, theme, x, y, clicks, mods.shift, mods.ctrl, mods.alt);
+                if clicks == 2 && self.docs[i].results.is_some() {
+                    self.docs[i].editor.mouse_up();
+                    self.open_result();
+                    return;
+                }
                 if self.docs[i].editor.is_dragging() {
                     self.selecting = true;
                     host.capture();
@@ -473,6 +547,7 @@ impl App {
             (Target::ReplaceAll, Button::Left) => self.replace_all(),
             (Target::Status(StatusItem::Position), Button::Left) => self.exec(host, Command::GotoLine),
             (Target::Status(StatusItem::Zoom), Button::Left) => self.exec(host, Command::ZoomReset),
+            (Target::Status(StatusItem::Info), _) => {}
             (Target::Status(item), Button::Left) => self.open_menu(MenuKind::Status(item), (x, y), true),
             _ => {}
         }
@@ -482,10 +557,11 @@ impl App {
         self.mouse = Some((x, y));
         if self.divider_drag {
             let a = self.content_rect();
-            if let Some(sp) = &mut self.split {
-                let frac = ((x - a.x) / a.w.max(1.0)).clamp(0.15, 0.85);
-                // Ratio is the left pane's share.
-                sp.ratio = frac;
+            // Ratio is the left pane's share.
+            let frac = ((x - a.x) / a.w.max(1.0)).clamp(0.15, 0.85);
+            match &mut self.split {
+                Some(sp) => sp.ratio = frac,
+                None => self.preview_ratio = frac,
             }
             host.invalidate();
             return;
@@ -504,7 +580,7 @@ impl App {
             } else if !at_edge {
                 self.rail_dwell = false;
             }
-            if self.rail_open && x > RAIL_W + 36.0 && self.menu.is_none() {
+            if self.rail_open && x > RAIL_W + 36.0 && self.menu.is_none() && self.focus != Focus::RailFilter {
                 self.rail_open = false;
                 host.invalidate();
             }
@@ -636,7 +712,10 @@ impl App {
             return;
         }
         match target {
-            Some(Target::Tab(_) | Target::TabClose(_) | Target::NewTab | Target::RailPanel | Target::RailRecent(_) | Target::RailOpen) => {
+            Some(Target::TreeRow(_)) => {
+                self.tree_scroll = (self.tree_scroll - dy * 3.0 * 26.0).max(0.0);
+            }
+            Some(Target::Tab(_) | Target::TabClose(_) | Target::NewTab | Target::RailPanel | Target::RailRecent(_) | Target::RailSection(_)) => {
                 self.rail_scroll = (self.rail_scroll - dy * 3.0 * 30.0).max(0.0);
             }
             Some(Target::OtherPane) if !mods.ctrl => {

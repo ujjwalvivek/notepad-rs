@@ -157,7 +157,14 @@ pub struct Session {
     pub tabs: Vec<TabState>,
     /// left, top, right, bottom, show command.
     pub window: Option<[i32; 5]>,
+    /// Folder shown in the rail's Folder view.
+    pub folder: Option<PathBuf>,
+    /// Last caret / scroll of recently closed files (most recent first).
+    pub positions: Vec<(PathBuf, usize, usize)>,
 }
+
+/// Remembered positions kept in the session.
+pub const MAX_POSITIONS: usize = 200;
 
 const HEADER: &str = "notepad-rs session 2";
 
@@ -187,6 +194,13 @@ impl Session {
                 if nums.len() == 5 {
                     s.window = Some([nums[0], nums[1], nums[2], nums[3], nums[4]]);
                 }
+            } else if let Some(v) = line.strip_prefix("folder=") {
+                s.folder = (!v.is_empty()).then(|| PathBuf::from(v));
+            } else if let Some(v) = line.strip_prefix("pos\t") {
+                let f: Vec<&str> = v.splitn(3, '\t').collect();
+                if f.len() == 3 {
+                    s.positions.push((PathBuf::from(f[2]), f[0].parse().unwrap_or(0), f[1].parse().unwrap_or(0)));
+                }
             } else if let Some(v) = line.strip_prefix("tab\t") {
                 let f: Vec<&str> = v.split('\t').collect();
                 let get = |i: usize| f.get(i).copied().unwrap_or("");
@@ -209,6 +223,12 @@ impl Session {
         let mut out = format!("{HEADER}\nactive={}\n", self.active);
         if let Some(w) = self.window {
             out.push_str(&format!("window={},{},{},{},{}\n", w[0], w[1], w[2], w[3], w[4]));
+        }
+        if let Some(f) = &self.folder {
+            out.push_str(&format!("folder={}\n", f.display()));
+        }
+        for (path, caret, scroll) in self.positions.iter().take(MAX_POSITIONS) {
+            out.push_str(&format!("pos\t{caret}\t{scroll}\t{}\n", path.display()));
         }
         for t in &self.tabs {
             out.push_str(&format!(
@@ -463,6 +483,8 @@ mod tests {
         let s = Session {
             active: 1,
             window: Some([1, 2, 300, 400, 3]),
+            folder: Some(PathBuf::from("C:\\src\\proj")),
+            positions: vec![(PathBuf::from("C:\\a\\b.txt"), 42, 3)],
             tabs: vec![
                 TabState { path: Some(PathBuf::from("C:\\a b\\x.rs")), caret: 5, scroll_line: 2, encoding: "utf8".into(), eol: "CRLF".into(), lang: "rust".into(), wrap: Some(false), ..Default::default() },
                 TabState { path: None, draft: Some("d.txt".into()), ..Default::default() },

@@ -77,6 +77,11 @@ pub enum Command {
     SetIndent(bool, usize),
     ReopenWithEncoding(Encoding),
     About,
+    OpenFolder,
+    FindInFolder,
+    ToggleMarkdownPreview,
+    CopyPath,
+    RevealInExplorer,
 }
 
 pub struct CommandInfo {
@@ -164,6 +169,11 @@ pub static COMMANDS: &[CommandInfo] = cmds! {
     SetIndent(false, 4), "Indent Using Spaces: 4", [];
     SetIndent(true, 4), "Indent Using Tabs", [];
     About, "Welcome / About notepad-rs", [];
+    OpenFolder, "Open Folder…", [];
+    FindInFolder, "Find in Folder…", ["ctrl+shift+f"];
+    ToggleMarkdownPreview, "Markdown Preview", ["ctrl+shift+v"];
+    CopyPath, "Copy File Path", [];
+    RevealInExplorer, "Reveal in File Explorer", [];
 };
 
 pub fn info(cmd: Command) -> Option<&'static CommandInfo> {

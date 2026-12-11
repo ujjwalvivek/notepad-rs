@@ -4,6 +4,7 @@
 //! - `>`          commands
 //! - `:`          go to line (`:42` or `:42:7`)
 //! - `/`          find in file (hands off to the find panel)
+//! - `#`          find in folder (results tab)
 
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
@@ -20,6 +21,7 @@ pub enum BarItem {
     Cmd(usize),
     Goto(usize, usize),
     Find(String),
+    FindInFolder(String),
     Open,
     New,
 }
@@ -40,7 +42,7 @@ fn parent_name(p: &Path) -> String {
 
 impl App {
     pub(super) fn open_bar(&mut self, prefix: &str) {
-        let mut input = TextInput::new("Search open files      >  commands      :  line      /  find");
+        let mut input = TextInput::new("Search open files     >  commands     :  line     /  find     #  in folder");
         input.set(prefix);
         self.bar = Some(CommandBar { input, items: Vec::new(), selected: 0, scroll: 0 });
         self.focus = Focus::Bar;
@@ -73,6 +75,8 @@ impl App {
                 Some(line) => vec![BarItem::Goto(line, parts.next().and_then(|c| c.trim().parse().ok()).unwrap_or(1))],
                 None => Vec::new(),
             }
+        } else if let Some(rest) = q.strip_prefix('#') {
+            if rest.trim().is_empty() { Vec::new() } else { vec![BarItem::FindInFolder(rest.trim().to_string())] }
         } else if let Some(rest) = q.strip_prefix('/') {
             if rest.is_empty() { Vec::new() } else { vec![BarItem::Find(rest.to_string())] }
         } else {
@@ -139,6 +143,7 @@ impl App {
                 self.focus = Focus::Find;
                 self.search_incremental();
             }
+            BarItem::FindInFolder(q) => self.start_folder_search(host, q),
             BarItem::Open => self.exec(host, Command::Open),
             BarItem::New => self.exec(host, Command::NewTab),
         }
@@ -170,6 +175,7 @@ impl App {
                     Some(Command::QuickOpen) => self.open_bar(""),
                     Some(Command::CommandPalette) => self.open_bar(">"),
                     Some(Command::GotoLine) => self.open_bar(":"),
+                    Some(Command::FindInFolder) => self.open_bar("#"),
                     _ => return false,
                 },
             },
@@ -249,6 +255,12 @@ impl App {
                 BarItem::Find(s) => {
                     self.gfx.icon(Icon::Search, icon_r, t.text_muted, 0.9);
                     self.gfx.text(&format!("Find “{s}”"), Font::Ui, label_r, t.text, Align::Left);
+                }
+                BarItem::FindInFolder(q) => {
+                    self.gfx.icon(Icon::Search, icon_r, t.text_muted, 0.9);
+                    self.gfx.text(&format!("Find “{q}” in folder"), Font::Ui, label_r, t.text, Align::Left);
+                    let root = self.search_root().map(|r| r.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).unwrap_or_else(|| "no folder".into());
+                    self.gfx.text(&root, Font::UiSmall, right_r, t.text_dim, Align::Right);
                 }
                 BarItem::Open => {
                     self.gfx.icon(Icon::Folder, icon_r, t.text_muted, 0.9);

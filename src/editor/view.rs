@@ -94,6 +94,9 @@ pub struct ViewState {
     pub drag: Option<DragMode>,
     pub hover_gutter: bool,
     pub hover_thumb: bool,
+    /// Extra paint area above / below the viewport (text flows under the
+    /// floating header and footer chips).
+    pub bleed: (f32, f32),
 }
 
 impl ViewState {
@@ -718,14 +721,28 @@ impl Editor {
     pub fn paint(&mut self, gfx: &Gfx, theme: &Theme, opts: &PaintOpts) {
         let rect = self.view.rect;
         let line_h = gfx.line_h;
-        gfx.fill(rect, theme.editor_bg);
+        let (bleed_top, bleed_bottom) = self.view.bleed;
+        let full = Rect::new(rect.x, rect.y - bleed_top, rect.w, rect.h + bleed_top + bleed_bottom);
+        gfx.fill(full, theme.editor_bg);
 
-        // Lay out visible rows.
+        // Lay out visible rows, including the bleed above / below.
         let mut rows = Vec::new();
+        {
+            let mut ya = rect.y - self.scroll.offset;
+            let mut l = self.scroll.line;
+            while ya > full.y {
+                let Some(p) = self.prev_visible(l) else { break };
+                let h = self.line_height(gfx, theme, p);
+                ya -= h;
+                rows.push(RowInfo { line: p, y: ya, h });
+                l = p;
+            }
+            rows.reverse();
+        }
         let mut y = rect.y - self.scroll.offset;
         let mut line = Some(self.scroll.line);
         while let Some(l) = line {
-            if y >= rect.bottom() {
+            if y >= full.bottom() {
                 break;
             }
             let h = self.line_height(gfx, theme, l);
@@ -748,7 +765,7 @@ impl Editor {
         let rope = self.buffer.rope.clone();
         let text_x = self.view.text_x;
         let origin_x = text_x - self.scroll.x;
-        let text_clip = Rect::new(text_x, rect.y, self.view.text_w, rect.h);
+        let text_clip = Rect::new(text_x, full.y, self.view.text_w, full.h);
         let caret_lines: Vec<usize> = self.sels.iter().map(|s| rope.char_to_line(s.head)).collect();
         let empty_caret_lines: Vec<usize> =
             self.sels.iter().filter(|s| s.is_empty()).map(|s| rope.char_to_line(s.head)).collect();
@@ -842,7 +859,7 @@ impl Editor {
         gfx.pop_clip();
 
         // Gutter.
-        let gutter = Rect::new(rect.x, rect.y, self.view.gutter_w, rect.h);
+        let gutter = Rect::new(rect.x, full.y, self.view.gutter_w, full.h);
         let hover_gutter = opts.mouse.map(|(x, y)| gutter.contains(x, y)).unwrap_or(false);
         self.view.hover_gutter = hover_gutter;
         let num_right = rect.x + self.view.gutter_w - 18.0 - 8.0;

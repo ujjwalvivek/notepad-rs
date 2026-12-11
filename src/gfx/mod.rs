@@ -7,6 +7,7 @@
 //! GPU device is lost; `generation()` tells caches holding text layouts
 //! with brush effects to flush.
 
+mod image;
 mod sketch;
 pub use sketch::Icon;
 
@@ -119,6 +120,10 @@ pub struct Gfx {
     round_stroke: ID2D1StrokeStyle,
     /// Raw-BGRA bitmap drawn by `draw_bgra` (welcome page brand mark).
     bitmap: Option<(usize, ID2D1Bitmap)>,
+    /// Decoded local images (markdown preview).
+    images: RefCell<image::Images>,
+    /// Transforms saved by nested `push_fade`.
+    transforms: RefCell<Vec<windows_numerics::Matrix3x2>>,
 }
 
 fn family_exists(collection: &IDWriteFontCollection, name: &str) -> bool {
@@ -189,6 +194,8 @@ impl Gfx {
                 generation: 1,
                 round_stroke,
                 bitmap: None,
+                images: RefCell::new(image::Images::default()),
+                transforms: RefCell::new(Vec::new()),
             };
             gfx.set_mono_size(mono_size)?;
             Ok(gfx)
@@ -378,10 +385,15 @@ impl Gfx {
     }
 
     /// Draw what follows at `opacity`, shifted by (dx, dy) (animations).
+    /// Nests: the shift adds to any enclosing fade's (the rail slides its
+    /// branding along with it).
     pub fn push_fade(&self, opacity: f32, dx: f32, dy: f32) {
         unsafe {
             let rt = self.rt();
-            rt.SetTransform(&windows_numerics::Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: dx, M32: dy });
+            let mut cur = windows_numerics::Matrix3x2::default();
+            rt.GetTransform(&mut cur);
+            self.transforms.borrow_mut().push(cur);
+            rt.SetTransform(&windows_numerics::Matrix3x2 { M31: cur.M31 + dx, M32: cur.M32 + dy, ..cur });
             if let Ok(layer) = rt.CreateLayer(None) {
                 let params = D2D1_LAYER_PARAMETERS {
                     contentBounds: D2D_RECT_F { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 },
@@ -401,7 +413,8 @@ impl Gfx {
         unsafe {
             let rt = self.rt();
             rt.PopLayer();
-            rt.SetTransform(&windows_numerics::Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: 0.0, M32: 0.0 });
+            let prev = self.transforms.borrow_mut().pop().unwrap_or(windows_numerics::Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: 0.0, M32: 0.0 });
+            rt.SetTransform(&prev);
         }
     }
 

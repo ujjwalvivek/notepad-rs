@@ -101,6 +101,7 @@ macro_rules! lang {
 pub static LANGS: &[Lang] = &[
     lang!("text", "Plain Text", ["txt"], None, None),
     lang!("log", "Log", ["log"], None, lite &lite::LOG),
+    lang!("results", "Search Results", [], None, lite &lite::RESULTS),
     lang!("rust", "Rust", ["rs"], Some("//"), Some(|| (tree_sitter_rust::LANGUAGE.into(), vec![tree_sitter_rust::HIGHLIGHTS_QUERY]))),
     lang!("python", "Python", ["py", "pyw", "pyi"], Some("#"), Some(|| (tree_sitter_python::LANGUAGE.into(), vec![tree_sitter_python::HIGHLIGHTS_QUERY]))),
     lang!("javascript", "JavaScript", ["js", "mjs", "cjs", "jsx"], Some("//"), Some(|| (

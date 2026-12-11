@@ -26,6 +26,7 @@ pub enum Icon {
     Replace,
     Folder,
     Pin,
+    Eye,
 }
 
 type Stroke = &'static [(f32, f32)];
@@ -71,6 +72,20 @@ fn strokes(icon: Icon) -> Vec<Vec<(f32, f32)>> {
             s(&[(6.6, 2.6), (6.2, 7.4), (4.0, 9.6), (12.0, 9.5), (9.8, 7.4), (9.4, 2.5)]),
             s(&[(8.0, 9.6), (8.1, 14.0)]),
         ],
+        Icon::Eye => {
+            let (mut top, mut bottom, mut pupil) = (Vec::new(), Vec::new(), Vec::new());
+            for k in 0..=8 {
+                let f = k as f32 / 8.0;
+                let lift = 4.4 * (std::f32::consts::PI * f).sin();
+                top.push((1.8 + 12.4 * f, 8.0 - lift));
+                bottom.push((1.8 + 12.4 * f, 8.0 + lift));
+            }
+            for k in 0..=9 {
+                let a = k as f32 / 9.0 * std::f32::consts::TAU;
+                pupil.push((8.0 + 2.1 * a.cos(), 8.0 + 2.1 * a.sin()));
+            }
+            vec![top, bottom, pupil]
+        }
         Icon::Folder => vec![s(&[(2.5, 12.5), (2.6, 4.0), (6.4, 4.1), (7.6, 5.6), (13.4, 5.5), (13.5, 12.6), (2.5, 12.5)])],
     }
 }
@@ -159,6 +174,30 @@ impl Gfx {
                     point3: Vector2 { X: bx, Y: by },
                 });
             }
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            let _ = sink.Close();
+            self.rt().SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            self.rt().DrawGeometry(&geometry, &self.brush(color), width, &self.round_stroke);
+            self.rt().SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+        }
+    }
+
+    /// A hand-drawn horizontal line (link underlines).
+    pub fn sketch_line(&self, x0: f32, x1: f32, y: f32, color: Color, width: f32, seed: u32) {
+        if x1 - x0 < 2.0 {
+            return;
+        }
+        let Ok(geometry) = (unsafe { self.d2d.CreatePathGeometry() }) else { return };
+        let Ok(sink) = (unsafe { geometry.Open() }) else { return };
+        let len = x1 - x0;
+        let j = |k: u32| noise(seed * 13 + k) * (len / 60.0).clamp(0.3, 0.9);
+        unsafe {
+            sink.BeginFigure(Vector2 { X: x0, Y: y + j(1) * 0.5 }, D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: Vector2 { X: x0 + len / 3.0, Y: y + j(2) },
+                point2: Vector2 { X: x0 + 2.0 * len / 3.0, Y: y + j(3) },
+                point3: Vector2 { X: x1, Y: y + j(4) * 0.5 },
+            });
             sink.EndFigure(D2D1_FIGURE_END_OPEN);
             let _ = sink.Close();
             self.rt().SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);

@@ -10,18 +10,32 @@
 //! - Alt: a classic menu strip appears for discoverability.
 
 use super::overlays::MENU_BAR;
-use super::{App, MenuKind, StatusItem, Target, FOOTER_H, HEADER_H, RAIL_W};
+use super::{App, Focus, MenuKind, StatusItem, Target, BRAND, FOOTER_H, HEADER_H, RAIL_W};
 use crate::gfx::{rgb, Align, Color, Font, Icon, Rect};
 use crate::platform::window::{Hit, Host};
 
 const LIGHT: f32 = 12.0;
 const LIGHT_HIT_W: f32 = 30.0;
 const RAIL_ROW_H: f32 = 30.0;
+const SECTION_H: f32 = 26.0;
 
 /// Squared traffic lights, muted to sit with the ink look.
 const LIGHT_MIN: Color = rgb(0xD9A43A);
 const LIGHT_MAX: Color = rgb(0x5DAE62);
 const LIGHT_CLOSE: Color = rgb(0xE0564F);
+
+/// 12345 -> "12,345".
+fn group(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
 
 fn parent_name(p: &std::path::Path) -> String {
     p.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
@@ -48,57 +62,86 @@ impl App {
         let lights_x = w - 3.0 * LIGHT_HIT_W - 6.0;
         let pill_w = 78.0;
         let pill_x = lights_x - pill_w - 10.0;
+        let md = self.docs[self.active].editor.lang.id == "markdown" && !self.docs[self.active].read_only();
+        let chips_left = if md { pill_x - 36.0 } else { pill_x };
         for (k, (pane, di, focused)) in crumbs.into_iter().enumerate() {
             let doc = &self.docs[di];
             let name = doc.title();
             let dir = doc.path.as_ref().map(|p| parent_name(p)).filter(|d| !d.is_empty());
-            let max_right = if pane.right() > pill_x - 8.0 { pill_x - 8.0 } else { pane.right() - 8.0 };
-            let mut x = pane.x + 16.0;
-            let start = x;
+            let max_right = if pane.right() > chips_left - 8.0 { chips_left - 8.0 } else { pane.right() - 8.0 };
             let ink = host.active && focused;
+            // Measure first: the crumb sits in a hand-drawn box like the Ctrl K pill.
+            let dw = dir.as_ref().map(|d| self.gfx.measure(d, Font::Ui).min(160.0)).unwrap_or(0.0);
+            let count = (k == 0 && self.docs.len() > 1 && !self.rail_pinned).then(|| format!("· {}", self.docs.len()));
+            let cw = count.as_ref().map(|c| self.gfx.measure(c, Font::UiSmall) + 8.0).unwrap_or(0.0);
+            let dot_w = if doc.is_dirty() { 14.0 } else { 0.0 };
+            let lead = if dir.is_some() { dw + 18.0 } else { 0.0 };
+            let box_x = pane.x + 10.0;
+            let max_name = (max_right - box_x - 20.0 - lead - dot_w - cw - 40.0).max(20.0);
+            let nw = self.gfx.measure(&name, Font::UiStrong).min(max_name);
+            let box_w = 10.0 + lead + nw + 6.0 + dot_w + cw + 6.0;
+            let boxr = Rect::new(box_x, HEADER_H / 2.0 - 11.0, box_w, 22.0);
+            let hot = self.hovered(boxr) || (k == 0 && self.rail_open);
+            self.gfx.fill(boxr, if hot { t.hover } else { t.editor_bg });
+            self.gfx.sketch_rect(boxr, if hot { t.text_muted } else { t.border_strong }, 1.0, 5 + k as u32);
+            let mut x = box_x + 10.0;
             if let Some(dir) = &dir {
-                let dw = self.gfx.measure(dir, Font::Ui).min(160.0);
                 self.gfx.text(dir, Font::Ui, Rect::new(x, 0.0, dw, HEADER_H), t.text_dim, Align::Left);
                 x += dw + 6.0;
                 self.gfx.text("/", Font::Ui, Rect::new(x, 0.0, 10.0, HEADER_H), t.text_dim, Align::Left);
                 x += 12.0;
             }
-            let nw = self.gfx.measure(&name, Font::UiStrong).min((max_right - x - 40.0).max(20.0));
             self.gfx.text(&name, Font::UiStrong, Rect::new(x, 0.0, nw, HEADER_H), if ink { t.text } else { t.text_muted }, Align::Left);
-            x += nw + 8.0;
+            x += nw + 6.0;
             if doc.is_dirty() {
-                self.gfx.fill_round(Rect::new(x, HEADER_H / 2.0 - 3.0, 6.0, 6.0), 3.0, if ink { t.text } else { t.text_muted });
-                x += 14.0;
+                self.gfx.fill_round(Rect::new(x + 2.0, HEADER_H / 2.0 - 3.0, 6.0, 6.0), 3.0, if ink { t.text } else { t.text_muted });
+                x += dot_w;
             }
             // File count: the only hint that the hidden rail has more.
-            if k == 0 && self.docs.len() > 1 && !self.rail_pinned {
-                let label = self.docs.len().to_string();
-                let cw = self.gfx.measure(&label, Font::UiSmall) + 12.0;
-                let r = Rect::new(x, HEADER_H / 2.0 - 9.0, cw, 18.0);
-                let hot = self.hovered(r) || self.rail_open;
-                self.gfx.sketch_rect(r, if hot { t.text_muted } else { t.text_dim }, 1.0, 7);
-                self.gfx.text(&label, Font::UiSmall, r, if hot { t.text } else { t.text_muted }, Align::Center);
-                x += cw;
+            if let Some(c) = &count {
+                self.gfx.text(c, Font::UiSmall, Rect::new(x, 0.0, cw, HEADER_H), if hot { t.text_muted } else { t.text_dim }, Align::Left);
             }
-            self.hits.push((Rect::new(start - 6.0, 4.0, x - start + 12.0, HEADER_H - 8.0), Target::Crumb));
+            self.hits.push((boxr, Target::Crumb));
+            let x = boxr.right();
             // Split: each pane can be closed from its breadcrumb.
             if self.split.is_some() {
                 let b = Rect::new(x + 8.0, HEADER_H / 2.0 - 10.0, 20.0, 20.0);
                 let hot = self.hovered(b);
-                if hot {
-                    self.gfx.fill(b, t.hover);
-                }
+                self.gfx.fill(b, if hot { t.hover } else { t.editor_bg });
                 self.gfx.icon(Icon::Close, b.inset(5.5, 5.5), if hot { t.text } else { t.text_dim }, 1.0);
                 self.hits.push((b, Target::PaneClose(!focused)));
             }
         }
 
+        // Markdown preview pane label.
+        if self.preview_active() {
+            if let Some((prect, _)) = self.pane_rects().1 {
+                self.gfx.text("Preview", Font::UiStrong, Rect::new(prect.x + 16.0, 0.0, 80.0, HEADER_H), t.text_muted, Align::Left);
+                let b = Rect::new(prect.x + 16.0 + self.gfx.measure("Preview", Font::UiStrong) + 8.0, HEADER_H / 2.0 - 10.0, 20.0, 20.0);
+                let hot = self.hovered(b);
+                if hot {
+                    self.gfx.fill(b, t.hover);
+                }
+                self.gfx.icon(Icon::Close, b.inset(5.5, 5.5), if hot { t.text } else { t.text_dim }, 1.0);
+                self.hits.push((b, Target::PreviewClose));
+            }
+        }
+
+        // Eye chip: markdown preview for .md files.
+        if md {
+            let eye = Rect::new(pill_x - 32.0, HEADER_H / 2.0 - 11.0, 26.0, 22.0);
+            let hot = self.hovered(eye);
+            let on = self.md_preview;
+            self.gfx.fill(eye, if hot { t.hover } else { t.editor_bg });
+            self.gfx.sketch_rect(eye, if on { t.accent.alpha(0.7) } else if hot { t.text_muted } else { t.border_strong }, 1.0, 9);
+            self.gfx.icon(Icon::Eye, Rect::new(eye.x + 6.0, eye.y + 4.0, 14.0, 14.0), if on { t.accent } else if hot { t.text } else { t.text_muted }, 1.0);
+            self.hits.push((eye, Target::PreviewToggle));
+        }
+
         // Ctrl K pill.
         let pill = Rect::new(pill_x, HEADER_H / 2.0 - 11.0, pill_w, 22.0);
         let hot = self.hovered(pill);
-        if hot {
-            self.gfx.fill(pill, t.hover);
-        }
+        self.gfx.fill(pill, if hot { t.hover } else { t.editor_bg });
         self.gfx.sketch_rect(pill, if hot { t.text_muted } else { t.border_strong }, 1.0, 3);
         self.gfx.icon(Icon::Search, Rect::new(pill.x + 8.0, pill.y + 4.0, 14.0, 14.0), if hot { t.text } else { t.text_muted }, 0.9);
         self.gfx.text("Ctrl K", Font::UiSmall, Rect::new(pill.x + 26.0, pill.y, pill.w - 32.0, pill.h), if hot { t.text } else { t.text_muted }, Align::Center);
@@ -117,6 +160,8 @@ impl App {
             (Hit::Max, Target::Max, LIGHT_MAX, if maximized { Icon::Restore } else { Icon::Maximize }),
             (Hit::Close, Target::Close, LIGHT_CLOSE, Icon::Close),
         ];
+        // A quiet plate so the lights read over scrolled text.
+        self.gfx.fill(Rect::new(x0 + 4.0, HEADER_H / 2.0 - 11.0, 3.0 * LIGHT_HIT_W - 8.0, 22.0), t.editor_bg);
         for (k, (hit, target, color, glyph)) in lights.into_iter().enumerate() {
             let hit_r = Rect::new(x0 + k as f32 * LIGHT_HIT_W, 0.0, LIGHT_HIT_W, HEADER_H);
             let sq = Rect::new(hit_r.x + (LIGHT_HIT_W - LIGHT) / 2.0, (HEADER_H - LIGHT) / 2.0, LIGHT, LIGHT);
@@ -151,11 +196,32 @@ impl App {
         if ed.sels.len() > 1 {
             pos.push_str(&format!(" · {} cursors", ed.sels.len()));
         } else if ed.selected_chars() > 0 {
-            pos.push_str(&format!(" · {} selected", ed.selected_chars()));
+            let chars = ed.selected_chars();
+            // Word count for prose selections (bounded work).
+            if chars < 200_000 {
+                let words = ed.buffer.slice_string(ed.primary_sel().range()).split_whitespace().count();
+                pos.push_str(&format!(" · {chars} chars, {words} words"));
+            } else {
+                pos.push_str(&format!(" · {chars} chars"));
+            }
         }
         let mut items: Vec<(String, StatusItem)> = vec![(pos, StatusItem::Position)];
         let zoom = (self.settings.font_size / super::session::Settings::default().font_size * 100.0).round() as i32;
+        if doc.disk_read_only() {
+            items.push(("read-only".to_string(), StatusItem::Info));
+        }
         if expanded {
+            let lines = ed.buffer.len_lines();
+            let bytes = ed.buffer.rope.len_bytes() as f64;
+            let size = if bytes < 1024.0 {
+                format!("{bytes} B")
+            } else if bytes < 1024.0 * 1024.0 {
+                format!("{:.1} KB", bytes / 1024.0)
+            } else {
+                format!("{:.1} MB", bytes / 1024.0 / 1024.0)
+            };
+            items.push((format!("{} lines", group(lines)), StatusItem::Info));
+            items.push((size, StatusItem::Info));
             let indent = if ed.hard_tabs { format!("tabs {}", ed.tab_size) } else { format!("spaces {}", ed.tab_size) };
             items.push((indent, StatusItem::Indent));
             items.push((doc.encoding.label().to_string(), StatusItem::Encoding));
@@ -169,22 +235,25 @@ impl App {
         }
         items.push((ed.lang.name.to_lowercase(), StatusItem::Language));
 
+        // Each item is its own hand-drawn chip, like the header.
         let mut x = band.right() - 14.0;
-        for (label, target) in items.into_iter().rev() {
-            let w = self.gfx.measure(&label, Font::UiSmall) + 14.0;
+        for (k, (label, target)) in items.into_iter().rev().enumerate() {
+            let w = self.gfx.measure(&label, Font::UiSmall) + 16.0;
             x -= w;
-            let r = Rect::new(x, band.y + 2.0, w, band.h - 4.0);
-            let hot = self.hovered(r);
-            if hot {
-                self.gfx.fill(r, t.hover);
-            }
+            let r = Rect::new(x, band.y + 3.0, w, band.h - 7.0);
+            let hot = self.hovered(r) && target != StatusItem::Info;
+            self.gfx.fill(r, if hot { t.hover } else { t.editor_bg });
+            self.gfx.sketch_rect(r, if hot { t.text_muted } else { t.border_strong }, 1.0, 41 + k as u32);
             self.gfx.text(&label, Font::UiSmall, r, if hot || expanded { t.text_muted } else { t.text_dim }, Align::Center);
             self.hits.push((r, Target::Status(target)));
-            x -= 2.0;
+            x -= 6.0;
         }
         if let Some(msg) = self.status.clone() {
-            let w = (x - band.x - 24.0).max(0.0);
-            self.gfx.text(&msg, Font::UiSmall, Rect::new(band.x + 16.0, band.y, w, band.h), t.text_muted, Align::Left);
+            let w = (self.gfx.measure(&msg, Font::UiSmall) + 16.0).min((x - band.x - 24.0).max(0.0));
+            let toast = Rect::new(band.x + 10.0, band.y + 3.0, w, band.h - 7.0);
+            self.gfx.fill(toast, t.editor_bg);
+            self.gfx.sketch_rect(toast, t.border_strong, 1.0, 40);
+            self.gfx.text(&msg, Font::UiSmall, toast.inset(8.0, 0.0), t.text_muted, Align::Left);
         }
     }
 
@@ -285,19 +354,92 @@ impl App {
         self.gfx.fill(Rect::new(RAIL_W - 1.0, 0.0, 1.0, h), t.border);
         self.hits.push((panel, Target::RailPanel));
 
-        // Header row: label + pin.
-        self.gfx.icon(Icon::Files, Rect::new(16.0, (HEADER_H - 14.0) / 2.0, 14.0, 14.0), t.text_muted, 1.0);
-        self.gfx.text("Open files", Font::UiSmall, Rect::new(38.0, 0.0, 120.0, HEADER_H), t.text_muted, Align::Left);
-        let pin = Rect::new(RAIL_W - 38.0, (HEADER_H - 26.0) / 2.0, 26.0, 26.0);
-        if self.hovered(pin) {
-            self.gfx.fill(pin, t.hover);
-        }
-        let pin_color = if self.rail_pinned { t.accent } else if self.hovered(pin) { t.text } else { t.text_dim };
+        // Header: filter box (branding lives at the bottom), pin.
+        // Filter box and pin share one row: same height, same top, 14px margins.
+        let row_y = (HEADER_H - 24.0) / 2.0 + 2.0;
+        let pin = Rect::new(RAIL_W - 14.0 - 24.0, row_y, 24.0, 24.0);
+        let fbox = Rect::new(14.0, row_y, pin.x - 8.0 - 14.0, 24.0);
+        let focused = self.focus == Focus::RailFilter && self.focused;
+        self.gfx.fill(fbox, if focused || self.hovered(fbox) { t.hover } else { t.rail_bg });
+        self.gfx.sketch_rect(fbox, if focused { t.accent.alpha(0.8) } else { t.border_strong }, 1.0, 31);
+        self.gfx.icon(Icon::Search, Rect::new(fbox.x + 8.0, fbox.y + 6.0, 12.0, 12.0), t.text_dim, 0.9);
+        let caret = self.caret_on;
+        self.rail_filter.paint_plain(&self.gfx, &t, Rect::new(fbox.x + 24.0, fbox.y, fbox.w - 28.0, fbox.h), focused, caret);
+        self.hits.push((fbox, Target::RailFilter));
+        let pin_hot = self.hovered(pin);
+        self.gfx.fill(pin, if pin_hot { t.hover } else { t.rail_bg });
+        self.gfx.sketch_rect(pin, if self.rail_pinned { t.accent.alpha(0.7) } else { t.border_strong }, 1.0, 32);
+        let pin_color = if self.rail_pinned { t.accent } else if pin_hot { t.text } else { t.text_dim };
         self.gfx.icon(Icon::Pin, pin.inset(5.0, 5.0), pin_color, 1.0);
         self.hits.push((pin, Target::RailPin));
 
-        // Rows: a split of two different files is one joined row
-        // (like split tabs in Zen/Arc), ordered as the panes are.
+        // One explorer, two sections (like VS Code): open files, then the folder.
+        let mut y = HEADER_H + 10.0;
+        y = self.rail_section_header(y, "OPEN", self.open_collapsed, 0, &[(Icon::Plus, Target::NewTab)]);
+        if !self.open_collapsed {
+            let folder_shown = !self.folder_collapsed && self.folder.is_some();
+            let room = h - y - 8.0 - SECTION_H - if self.folder_collapsed { 0.0 } else { RAIL_ROW_H };
+            let max_h = if folder_shown { (room * 0.42).max(RAIL_ROW_H * 2.0) } else { room.max(RAIL_ROW_H) };
+            let list_h = self.paint_open_list(y, max_h);
+            y += list_h + 8.0;
+        }
+        let folder_name = self.folder.as_ref().map(|f| f.name().to_uppercase()).unwrap_or_else(|| "FOLDER".into());
+        let buttons: Vec<(Icon, Target)> = if self.folder.is_some() {
+            vec![(Icon::Folder, Target::RailOpenFolder), (Icon::Close, Target::CloseFolder)]
+        } else {
+            vec![(Icon::Folder, Target::RailOpenFolder)]
+        };
+        y = self.rail_section_header(y, &folder_name, self.folder_collapsed, 1, &buttons);
+        if !self.folder_collapsed {
+            y += self.paint_tree(y, h - y - 8.0);
+        }
+        self.paint_rail_brand(y, h);
+    }
+
+    /// Big, quiet branding in the rail's free space (only when there's room).
+    fn paint_rail_brand(&mut self, content_end: f32, h: f32) {
+        let t = self.theme.clone();
+        let block_h = 84.0 + 14.0 + 40.0 + 20.0 + 18.0 + 24.0;
+        if h - content_end < block_h + 24.0 {
+            return;
+        }
+        let top = h - block_h;
+        self.gfx.push_fade(0.55, 0.0, 0.0);
+        self.gfx.draw_bgra(BRAND, Rect::new((RAIL_W - 84.0) / 2.0, top, 84.0, 84.0));
+        self.gfx.text("notepad-rs", Font::Display, Rect::new(0.0, top + 96.0, RAIL_W, 40.0), t.text_muted, Align::Center);
+        self.gfx.text("a mini Notepad++ · a very lite Zed", Font::UiSmall, Rect::new(0.0, top + 138.0, RAIL_W, 18.0), t.text_dim, Align::Center);
+        self.gfx.text(&format!("v{}", env!("CARGO_PKG_VERSION")), Font::UiSmall, Rect::new(0.0, top + 156.0, RAIL_W, 18.0), t.text_dim, Align::Center);
+        self.gfx.pop_fade();
+    }
+
+    /// A collapsible section header with small action buttons; returns the
+    /// y below it.
+    fn rail_section_header(&mut self, y: f32, label: &str, collapsed: bool, section: u8, buttons: &[(Icon, Target)]) -> f32 {
+        let t = self.theme.clone();
+        let r = Rect::new(6.0, y, RAIL_W - 12.0, SECTION_H);
+        let hot = self.hovered(r);
+        self.gfx.icon(if collapsed { Icon::ChevronRight } else { Icon::ChevronDown }, Rect::new(r.x + 6.0, r.y + 8.0, 10.0, 10.0), t.text_dim, 1.0);
+        self.gfx.text(label, Font::UiSmall, Rect::new(r.x + 22.0, r.y, r.w - 80.0, r.h), if hot { t.text_muted } else { t.text_dim }, Align::Left);
+        self.hits.push((r, Target::RailSection(section)));
+        let mut bx = r.right() - 24.0;
+        for (icon, target) in buttons.iter().rev() {
+            let b = Rect::new(bx, r.y + 3.0, 20.0, 20.0);
+            let bh = self.hovered(b);
+            if bh {
+                self.gfx.fill(b, t.hover);
+            }
+            if hot || bh {
+                self.gfx.icon(*icon, b.inset(4.5, 4.5), if bh { t.text } else { t.text_muted }, 1.0);
+            }
+            self.hits.push((b, *target));
+            bx -= 22.0;
+        }
+        y + SECTION_H
+    }
+
+    /// Open files (split pairs joined). Returns the height used.
+    fn paint_open_list(&mut self, top: f32, max_h: f32) -> f32 {
+        let t = self.theme.clone();
         enum Row {
             One(usize),
             Pair(usize, usize),
@@ -307,8 +449,15 @@ impl App {
             let right = self.split.as_ref().map(|s| s.focus_right).unwrap_or(true);
             if right { (oi, self.active) } else { (self.active, oi) }
         });
+        let filter = self.rail_filter.text().to_lowercase();
         let mut rows = Vec::new();
         for i in 0..self.docs.len() {
+            if !filter.is_empty() {
+                if self.docs[i].title().to_lowercase().contains(&filter) {
+                    rows.push(Row::One(i));
+                }
+                continue;
+            }
             match pair {
                 Some((l, r)) if i == l.min(r) => rows.push(Row::Pair(l, r)),
                 Some((l, r)) if i == l.max(r) => {}
@@ -316,15 +465,13 @@ impl App {
             }
         }
         let same_doc_split = other_idx == Some(self.active);
-        let list_top = HEADER_H + 2.0;
-        let footer_rows = 2.0 + self.closed.len().min(5) as f32 + 1.5;
-        let list_h = (h - list_top - footer_rows * RAIL_ROW_H).max(RAIL_ROW_H * 3.0);
+        let list_h = (rows.len() as f32 * RAIL_ROW_H).min(max_h);
         let max_scroll = (rows.len() as f32 * RAIL_ROW_H - list_h).max(0.0);
         self.rail_scroll = self.rail_scroll.clamp(0.0, max_scroll);
-        self.gfx.push_clip(Rect::new(0.0, list_top, RAIL_W, list_h));
+        self.gfx.push_clip(Rect::new(0.0, top, RAIL_W, list_h));
         for (k, row) in rows.iter().enumerate() {
-            let y = list_top + k as f32 * RAIL_ROW_H - self.rail_scroll;
-            if y + RAIL_ROW_H < list_top || y > list_top + list_h {
+            let y = top + k as f32 * RAIL_ROW_H - self.rail_scroll;
+            if y + RAIL_ROW_H < top || y > top + list_h {
                 continue;
             }
             let r = Rect::new(6.0, y, RAIL_W - 12.0, RAIL_ROW_H);
@@ -350,7 +497,6 @@ impl App {
                         self.gfx.text(&doc.title(), Font::Ui, Rect::new(tx, hr.y, hr.right() - tx - 4.0, hr.h), if focused { t.text } else { t.text_muted }, Align::Left);
                         self.hits.push((hr, Target::Tab(di)));
                     }
-                    // Seam between the two halves.
                     self.gfx.fill(Rect::new(r.x + half_w, r.y + 7.0, 1.0, r.h - 14.0), t.border_strong);
                     let hot = self.hovered(unsplit);
                     if hot {
@@ -373,8 +519,7 @@ impl App {
                     if doc.is_dirty() {
                         self.gfx.fill_round(Rect::new(r.x + 10.0, r.y + r.h / 2.0 - 3.0, 6.0, 6.0), 3.0, if active { t.text } else { t.text_muted });
                     }
-                    let name = doc.title();
-                    self.gfx.text(&name, Font::Ui, Rect::new(r.x + 24.0, r.y, r.w - 110.0, r.h), if active { t.text } else { t.text_muted }, Align::Left);
+                    self.gfx.text(&doc.title(), Font::Ui, Rect::new(r.x + 24.0, r.y, r.w - 110.0, r.h), if active { t.text } else { t.text_muted }, Align::Left);
                     let close = Rect::new(r.right() - 26.0, r.y + 5.0, 20.0, 20.0);
                     if hot {
                         let ch = self.hovered(close);
@@ -387,7 +532,6 @@ impl App {
                         self.gfx.text(&dir, Font::UiSmall, Rect::new(r.right() - 90.0, r.y, 82.0, r.h), t.text_dim, Align::Right);
                     }
                     if active && same_doc_split {
-                        // Same file in both panes.
                         self.gfx.icon(Icon::Split, Rect::new(r.right() - 112.0, r.y + 9.0, 12.0, 12.0), t.accent.alpha(0.8), 1.0);
                     }
                     self.hits.push((r, Target::Tab(i)));
@@ -398,40 +542,80 @@ impl App {
             }
         }
         self.gfx.pop_clip();
+        list_h
+    }
 
-        // New / Open.
-        let mut y = list_top + list_h + 6.0;
-        self.gfx.fill(Rect::new(16.0, y - 3.0, RAIL_W - 32.0, 1.0), t.border);
-        for (icon, label, hint, target) in [(Icon::Plus, "New file", "Ctrl+N", Target::NewTab), (Icon::Folder, "Open…", "Ctrl+O", Target::RailOpen)] {
-            let r = Rect::new(6.0, y, RAIL_W - 12.0, RAIL_ROW_H);
-            let hot = self.hovered(r);
+    /// The folder tree (or an Open Folder row when none is open).
+    /// The folder tree; returns the height it used.
+    fn paint_tree(&mut self, top: f32, height: f32) -> f32 {
+        let t = self.theme.clone();
+        let Some(tree) = self.folder.as_mut() else {
+            let r = Rect::new(6.0, top + 2.0, RAIL_W - 12.0, RAIL_ROW_H);
+            let hot = self.mouse.map(|(x, y)| r.contains(x, y)).unwrap_or(false);
             if hot {
                 self.gfx.fill(r, t.hover);
             }
-            self.gfx.icon(icon, Rect::new(r.x + 8.0, r.y + 8.0, 14.0, 14.0), if hot { t.text } else { t.text_muted }, 1.0);
-            self.gfx.text(label, Font::Ui, Rect::new(r.x + 30.0, r.y, 120.0, r.h), if hot { t.text } else { t.text_muted }, Align::Left);
-            self.gfx.text(hint, Font::UiSmall, Rect::new(r.right() - 70.0, r.y, 62.0, r.h), t.text_dim, Align::Right);
-            self.hits.push((r, target));
-            y += RAIL_ROW_H;
-        }
-        // Recently closed.
-        if !self.closed.is_empty() {
-            y += 6.0;
-            self.gfx.text("Recently closed", Font::UiSmall, Rect::new(16.0, y, 160.0, 20.0), t.text_dim, Align::Left);
-            y += 22.0;
-            let recent: Vec<(usize, std::path::PathBuf)> = self.closed.iter().cloned().enumerate().rev().take(5).collect();
-            for (k, p) in recent {
-                let r = Rect::new(6.0, y, RAIL_W - 12.0, 26.0);
-                let hot = self.hovered(r);
-                if hot {
-                    self.gfx.fill(r, t.hover);
-                }
-                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                self.gfx.text(&name, Font::UiSmall, Rect::new(r.x + 24.0, r.y, r.w - 100.0, r.h), if hot { t.text_muted } else { t.text_dim }, Align::Left);
-                self.gfx.text(&parent_name(&p), Font::UiSmall, Rect::new(r.right() - 90.0, r.y, 82.0, r.h), t.text_dim, Align::Right);
-                self.hits.push((r, Target::RailRecent(k)));
-                y += 26.0;
+            self.gfx.icon(Icon::Folder, Rect::new(r.x + 10.0, r.y + 8.0, 14.0, 14.0), if hot { t.text } else { t.text_muted }, 1.0);
+            self.gfx.text("Open Folder…", Font::Ui, Rect::new(r.x + 32.0, r.y, 160.0, r.h), if hot { t.text } else { t.text_muted }, Align::Left);
+            self.hits.push((r, Target::RailOpenFolder));
+            self.tree_rows.clear();
+            return RAIL_ROW_H + 4.0;
+        };
+        let filter = self.rail_filter.text();
+        let rows: Vec<super::folder::TreeRow> = if filter.trim().is_empty() {
+            tree.rows(4000)
+        } else {
+            // Whole-folder name search while filtering.
+            let mut scored: Vec<(i32, std::path::PathBuf)> = tree
+                .files()
+                .iter()
+                .filter_map(|p| {
+                    let name = p.file_name()?.to_string_lossy();
+                    super::fuzzy_score(filter.trim(), &name).map(|s| (s, p.clone()))
+                })
+                .collect();
+            scored.sort_by(|a, b| b.0.cmp(&a.0));
+            scored.into_iter().take(300).map(|(_, path)| super::folder::TreeRow { path, is_dir: false, depth: 0, expanded: false }).collect()
+        };
+        let filtering = !filter.trim().is_empty();
+        let root = tree.root.clone();
+        let row_h = 26.0;
+        let height = height.max(row_h);
+        let max_scroll = (rows.len() as f32 * row_h - height).max(0.0);
+        self.tree_scroll = self.tree_scroll.clamp(0.0, max_scroll);
+        let active_path = self.docs[self.active].path.clone();
+        self.gfx.push_clip(Rect::new(0.0, top, RAIL_W, height));
+        for (k, row) in rows.iter().enumerate() {
+            let y = top + k as f32 * row_h - self.tree_scroll;
+            if y + row_h < top || y > top + height {
+                continue;
             }
+            let r = Rect::new(6.0, y, RAIL_W - 12.0, row_h);
+            let hot = self.hovered(r);
+            let current = active_path.as_deref() == Some(row.path.as_path());
+            if current {
+                self.gfx.fill(r, t.active);
+            } else if hot {
+                self.gfx.fill(r, t.hover);
+            }
+            let x = r.x + 8.0 + row.depth as f32 * 14.0;
+            if row.is_dir {
+                let chev = if row.expanded { Icon::ChevronDown } else { Icon::ChevronRight };
+                self.gfx.icon(chev, Rect::new(x, r.y + 8.0, 10.0, 10.0), t.text_dim, 1.0);
+            }
+            let label = row.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let color = if current || hot { t.text } else { t.text_muted };
+            let label_x = if filtering { x } else { x + 16.0 };
+            self.gfx.text(&label, Font::Ui, Rect::new(label_x, r.y, r.right() - label_x - 90.0, r.h), color, Align::Left);
+            if filtering {
+                let rel = row.path.parent().and_then(|p| p.strip_prefix(&root).ok()).map(|p| p.display().to_string()).unwrap_or_default();
+                self.gfx.text(&rel, Font::UiSmall, Rect::new(r.right() - 96.0, r.y, 88.0, r.h), t.text_dim, Align::Right);
+            }
+            self.hits.push((r, Target::TreeRow(k)));
         }
+        self.gfx.pop_clip();
+        let used = (rows.len() as f32 * row_h).min(height);
+        self.tree_rows = rows;
+        used
     }
 }

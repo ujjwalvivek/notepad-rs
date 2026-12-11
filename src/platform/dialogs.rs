@@ -9,7 +9,7 @@ use windows::Win32::System::Com::*;
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::*;
 
-fn com_init() {
+pub(crate) fn com_init() {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     }
@@ -71,6 +71,18 @@ pub fn save_file(hwnd: HWND, dir: Option<&Path>, name: &str) -> Option<PathBuf> 
             let _ = dialog.SetDefaultExtension(&HSTRING::from("txt"));
         }
         let _ = dialog.SetFileName(&HSTRING::from(name));
+        set_folder(&dialog.clone().into(), dir);
+        dialog.Show(Some(hwnd)).ok()?;
+        path_of(&dialog.GetResult().ok()?)
+    }
+}
+
+pub fn pick_folder(hwnd: HWND, dir: Option<&Path>) -> Option<PathBuf> {
+    com_init();
+    unsafe {
+        let dialog = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let opts = dialog.GetOptions().unwrap_or_default();
+        let _ = dialog.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
         set_folder(&dialog.clone().into(), dir);
         dialog.Show(Some(hwnd)).ok()?;
         path_of(&dialog.GetResult().ok()?)
