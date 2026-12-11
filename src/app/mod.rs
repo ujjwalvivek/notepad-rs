@@ -81,6 +81,10 @@ pub enum Target {
     GotoInput,
     PromptButton(usize),
     Modal,
+    /// The unfocused split pane.
+    OtherPane,
+    /// The split divider (drag to resize).
+    Divider,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -137,6 +141,16 @@ pub struct Prompt {
     pub default: usize,
 }
 
+/// Split view: the unfocused pane shows doc `other`. When both panes show
+/// the same doc, the unfocused pane's carets/scroll are `parked` here and
+/// swapped in to paint (`fix_split` keeps that invariant).
+pub struct Split {
+    pub other: u64,
+    parked: Option<crate::editor::ViewSnap>,
+    pub focus_right: bool,
+    pub ratio: f32,
+}
+
 pub struct FindBar {
     pub open: bool,
     pub replace: bool,
@@ -174,6 +188,10 @@ pub struct App {
     first_frame: bool,
     hwnd: HWND,
     selecting: bool,
+    pub split: Option<Split>,
+    /// Dragging a tab: (current index, press x, moved yet).
+    tab_drag: Option<(usize, f32, bool)>,
+    divider_drag: bool,
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -265,6 +283,9 @@ impl App {
             first_frame: false,
             hwnd,
             selecting: false,
+            split: None,
+            tab_drag: None,
+            divider_drag: false,
         };
         app.apply_theme_border();
         app.restore(cli);
@@ -707,9 +728,110 @@ impl App {
         }
     }
 
-    pub fn editor_rect(&self) -> Rect {
+    /// Everything between the title/find bar and the status bar.
+    fn content_rect(&self) -> Rect {
         let top = TITLE_H + self.find_height();
         Rect::new(0.0, top, self.size.0, (self.size.1 - top - STATUS_H).max(0.0))
+    }
+
+    /// (focused pane, Some((other pane, divider hit area)) when split).
+    fn pane_rects(&self) -> (Rect, Option<(Rect, Rect)>) {
+        let a = self.content_rect();
+        let Some(sp) = &self.split else { return (a, None) };
+        let lw = (a.w * sp.ratio).round().clamp(160.0_f32.min(a.w / 2.0), (a.w - 160.0).max(a.w / 2.0));
+        let left = Rect::new(a.x, a.y, lw, a.h);
+        let right = Rect::new(a.x + lw + 1.0, a.y, (a.w - lw - 1.0).max(0.0), a.h);
+        let divider = Rect::new(a.x + lw - 3.0, a.y, 7.0, a.h);
+        if sp.focus_right { (right, Some((left, divider))) } else { (left, Some((right, divider))) }
+    }
+
+    /// The focused editor's rect.
+    pub fn editor_rect(&self) -> Rect {
+        self.pane_rects().0
+    }
+
+    // ------------------------------------------------------------ split view
+
+    fn toggle_split(&mut self) {
+        if self.split.take().is_some() {
+            return;
+        }
+        let ed = &self.docs[self.active].editor;
+        self.split = Some(Split { other: self.docs[self.active].id, parked: Some(ed.snapshot()), focus_right: true, ratio: 0.5 });
+    }
+
+    /// Keep the parked-view invariant after the active tab changed.
+    fn fix_split(&mut self) {
+        let Some(other) = self.split.as_ref().map(|s| s.other) else { return };
+        let Some(oi) = self.docs.iter().position(|d| d.id == other) else {
+            self.split = None; // the other pane's file was closed
+            return;
+        };
+        let shared = self.docs[self.active].id == other;
+        let sp = self.split.as_mut().unwrap();
+        match (shared, sp.parked.is_some()) {
+            // Focused pane moved off the shared doc: the other pane takes
+            // its parked view back as the doc's live view.
+            (false, true) => {
+                let mut snap = sp.parked.take().unwrap();
+                self.docs[oi].editor.swap_view(&mut snap);
+            }
+            // Focused pane switched to the doc the other pane shows.
+            (true, false) => sp.parked = Some(self.docs[self.active].editor.snapshot()),
+            _ => {}
+        }
+    }
+
+    fn focus_other_pane(&mut self) {
+        let cur = self.docs[self.active].id;
+        let Some(sp) = self.split.as_mut() else { return };
+        if cur == sp.other {
+            if let Some(p) = sp.parked.as_mut() {
+                self.docs[self.active].editor.swap_view(p);
+            }
+        } else if let Some(oi) = self.docs.iter().position(|d| d.id == sp.other) {
+            sp.other = cur;
+            self.active = oi;
+        }
+        sp.focus_right = !sp.focus_right;
+        self.focus = Focus::Editor;
+        // Hit regions swap roles until the next paint.
+        for (_, t) in &mut self.hits {
+            *t = match *t {
+                Target::Editor => Target::OtherPane,
+                Target::OtherPane => Target::Editor,
+                other => other,
+            };
+        }
+    }
+
+    /// Run `f` on the unfocused pane's editor view.
+    fn with_other_pane(&mut self, f: impl FnOnce(&mut crate::editor::Editor, &Gfx, &Theme)) {
+        let Some(sp) = self.split.as_mut() else { return };
+        let Some(oi) = self.docs.iter().position(|d| d.id == sp.other) else { return };
+        let ed = &mut self.docs[oi].editor;
+        if oi == self.active {
+            let Some(mut snap) = sp.parked.take() else { return };
+            ed.swap_view(&mut snap);
+            f(ed, &self.gfx, &self.theme);
+            ed.swap_view(&mut snap);
+            sp.parked = Some(snap);
+        } else {
+            f(ed, &self.gfx, &self.theme);
+        }
+    }
+
+    fn paint_other_pane(&mut self) {
+        let Some((rect, divider)) = self.pane_rects().1 else { return };
+        let opts = PaintOpts { focused: false, caret_on: false, show_whitespace: self.settings.show_whitespace, mouse: self.mouse };
+        self.with_other_pane(|ed, gfx, theme| {
+            ed.layout_view(gfx, rect);
+            ed.paint(gfx, theme, &opts);
+        });
+        let line_x = if self.split.as_ref().map(|s| s.focus_right).unwrap_or(false) { rect.right() } else { rect.x - 1.0 };
+        self.gfx.fill(Rect::new(line_x, rect.y, 1.0, rect.h), self.theme.border);
+        self.hits.push((rect, Target::OtherPane));
+        self.hits.push((divider, Target::Divider));
     }
 
     fn layout_editor(&mut self) {
@@ -999,6 +1121,8 @@ impl App {
                 self.settings.restore_session = !self.settings.restore_session;
                 self.settings.save();
             }
+            ToggleSplit => self.toggle_split(),
+            FocusOtherPane => self.focus_other_pane(),
             OpenSettingsFile => {
                 self.settings.save();
                 self.open_path(&session::settings_path());
@@ -1518,8 +1642,19 @@ impl App {
                 self.active = t;
                 self.open_menu(MenuKind::Tab(t), (x, y), false);
             }
+            (Target::OtherPane, _) => {
+                self.focus_other_pane();
+                self.fix_split();
+                self.on_mouse_down(host, x, y, button, mods, clicks);
+            }
+            (Target::Divider, Button::Left) => {
+                self.divider_drag = true;
+                host.capture();
+            }
             (Target::Tab(t), Button::Left) => {
                 self.active = t;
+                self.tab_drag = Some((t, x, false));
+                host.capture();
                 self.focus = Focus::Editor;
                 if self.find.open {
                     self.run_search();
@@ -1587,6 +1722,43 @@ impl App {
 
     fn on_mouse_move(&mut self, host: &mut Host, x: f32, y: f32) {
         self.mouse = Some((x, y));
+        if self.divider_drag {
+            let a = self.content_rect();
+            if let Some(sp) = &mut self.split {
+                let frac = ((x - a.x) / a.w.max(1.0)).clamp(0.15, 0.85);
+                // Ratio is the left pane's share.
+                sp.ratio = frac;
+            }
+            host.invalidate();
+            return;
+        }
+        if let Some((from, press_x, moved)) = self.tab_drag {
+            if !moved && (x - press_x).abs() < 6.0 {
+                return;
+            }
+            self.tab_drag = Some((from, press_x, true));
+            let over = self.hits.iter().find_map(|(r, t)| match t {
+                Target::Tab(k) if x >= r.x && x < r.right() => Some(*k),
+                _ => None,
+            });
+            if let Some(to) = over.filter(|to| *to != from && *to < self.docs.len()) {
+                let doc = self.docs.remove(from);
+                self.docs.insert(to, doc);
+                self.active = to;
+                self.tab_drag = Some((to, press_x, true));
+                // Keep the hit map consistent until the next paint.
+                for (_, t) in &mut self.hits {
+                    match t {
+                        Target::Tab(k) | Target::TabClose(k) if *k == from => *k = to,
+                        Target::Tab(k) | Target::TabClose(k) if *k == to => *k = from,
+                        _ => {}
+                    }
+                }
+                self.schedule_persist(host);
+            }
+            host.invalidate();
+            return;
+        }
         if self.selecting {
             let i = self.active;
             let (gfx, theme) = (&self.gfx, &self.theme);
@@ -1634,6 +1806,12 @@ impl App {
     }
 
     fn on_mouse_up(&mut self, host: &mut Host) {
+        if self.divider_drag || self.tab_drag.is_some() {
+            self.divider_drag = false;
+            self.tab_drag = None;
+            host.release_capture();
+            host.invalidate();
+        }
         if self.selecting {
             self.selecting = false;
             self.docs[self.active].editor.mouse_up();
@@ -1661,6 +1839,16 @@ impl App {
             Some(Target::Tab(_) | Target::TabClose(_) | Target::NewTab) => {
                 self.tab_scroll = (self.tab_scroll - (dy + dx) * 60.0).max(0.0);
             }
+            Some(Target::OtherPane) if !mods.ctrl => {
+                self.with_other_pane(|ed, gfx, theme| {
+                    if mods.shift || dx != 0.0 {
+                        let d = if dx != 0.0 { dx } else { -dy };
+                        ed.scroll_x_by(gfx, d * gfx.adv * 8.0);
+                    } else {
+                        ed.scroll_by(gfx, theme, -dy * 3.0 * gfx.line_h);
+                    }
+                });
+            }
             _ => {
                 if mods.ctrl && dy != 0.0 {
                     self.exec(host, if dy > 0.0 { Command::ZoomIn } else { Command::ZoomOut });
@@ -1684,6 +1872,35 @@ impl App {
 
 impl Handler for App {
     fn event(&mut self, host: &mut Host, ev: Event) -> bool {
+        let result = self.event_inner(host, ev);
+        self.fix_split();
+        result
+    }
+
+    fn paint(&mut self, host: &mut Host) {
+        self.fix_split();
+        self.paint_frame(host);
+    }
+
+    fn hit(&self, x: f32, y: f32) -> Hit {
+        self.hit_test(x, y)
+    }
+
+    fn cursor(&self, x: f32, y: f32) -> Cursor {
+        self.cursor_at(x, y)
+    }
+
+    fn ime_rect(&mut self) -> Option<Rect> {
+        self.ime()
+    }
+
+    fn as_any(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+impl App {
+    fn event_inner(&mut self, host: &mut Host, ev: Event) -> bool {
         match ev {
             Event::Key { vk, mods } => return self.on_key(host, vk, mods),
             Event::Char(c) => self.on_char(host, c),
@@ -1762,7 +1979,7 @@ impl Handler for App {
         true
     }
 
-    fn paint(&mut self, host: &mut Host) {
+    fn paint_frame(&mut self, host: &mut Host) {
         if !self.gfx.begin() {
             return;
         }
@@ -1792,11 +2009,12 @@ impl Handler for App {
         if !self.first_frame {
             crate::prof("first frame: editor laid out");
         }
-        self.docs[i].editor.paint(&mut self.gfx, &self.theme, &opts);
+        self.docs[i].editor.paint(&self.gfx, &self.theme, &opts);
         if !self.first_frame {
             crate::prof("first frame: editor painted");
         }
         self.hits.push((er, Target::Editor));
+        self.paint_other_pane();
 
         if self.find.open {
             self.paint_find_bar(Rect::new(0.0, TITLE_H, w, self.find_height()));
@@ -1833,7 +2051,7 @@ impl Handler for App {
         }
     }
 
-    fn hit(&self, x: f32, y: f32) -> Hit {
+    fn hit_test(&self, x: f32, y: f32) -> Hit {
         if self.prompt.is_some() {
             return Hit::Client;
         }
@@ -1847,18 +2065,19 @@ impl Handler for App {
         }
     }
 
-    fn cursor(&self, x: f32, y: f32) -> Cursor {
+    fn cursor_at(&self, x: f32, y: f32) -> Cursor {
         match self.target_at(x, y) {
             Some(Target::Editor) => match self.docs[self.active].editor.zone_at(x, y) {
                 Zone::Text => Cursor::IBeam,
                 _ => Cursor::Arrow,
             },
-            Some(Target::FindInput | Target::ReplaceInput | Target::PaletteInput | Target::GotoInput) => Cursor::IBeam,
+            Some(Target::FindInput | Target::ReplaceInput | Target::PaletteInput | Target::GotoInput | Target::OtherPane) => Cursor::IBeam,
+            Some(Target::Divider) => Cursor::SizeWE,
             _ => Cursor::Arrow,
         }
     }
 
-    fn ime_rect(&mut self) -> Option<Rect> {
+    fn ime(&mut self) -> Option<Rect> {
         if self.focus != Focus::Editor {
             return None;
         }
@@ -1866,9 +2085,4 @@ impl Handler for App {
         let (gfx, theme) = (&self.gfx, &self.theme);
         self.docs[i].editor.caret_rect(gfx, theme)
     }
-
-    fn as_any(&mut self) -> &mut dyn Any {
-        self
-    }
 }
-

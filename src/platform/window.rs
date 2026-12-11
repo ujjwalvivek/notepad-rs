@@ -86,6 +86,7 @@ pub enum Hit {
 pub enum Cursor {
     Arrow,
     IBeam,
+    SizeWE,
 }
 
 pub trait Handler: Any {
@@ -572,6 +573,7 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
             let id = match cursor {
                 Cursor::Arrow => IDC_ARROW,
                 Cursor::IBeam => IDC_IBEAM,
+                Cursor::SizeWE => IDC_SIZEWE,
             };
             SetCursor(LoadCursorW(None, id).ok());
             LRESULT(1)

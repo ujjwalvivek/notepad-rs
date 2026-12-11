@@ -113,6 +113,13 @@ impl App {
                 }
                 self.gfx.text(icons::CLOSE, Font::IconSmall, close, if close_hover { t.text } else { t.text_muted }, Align::Center);
             }
+            // Shown in the other split pane: accent underline.
+            if self.split.as_ref().map(|s| s.other == doc.id).unwrap_or(false) {
+                self.gfx.fill(Rect::new(r.x + 8.0, TITLE_H - 3.0, tw - 16.0, 2.0), t.accent.alpha(0.8));
+            }
+            if self.tab_drag.map(|(k, _, moved)| moved && k == i).unwrap_or(false) {
+                self.gfx.outline(r, t.accent.alpha(0.6));
+            }
             self.hits.push((r, Target::Tab(i)));
             self.hits.push((close, Target::TabClose(i)));
         }

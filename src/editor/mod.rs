@@ -68,6 +68,15 @@ pub fn map_pos(pos: usize, edits: &[(Range<usize>, String)]) -> usize {
     (pos as isize + delta).max(0) as usize
 }
 
+/// One pane's view of a document (split view): carets, scroll, layouts.
+/// The buffer, folds and bookmarks stay shared in the `Editor`.
+pub struct ViewSnap {
+    sels: Vec<Selection>,
+    primary: usize,
+    scroll: Scroll,
+    view: view::ViewState,
+}
+
 pub struct Editor {
     pub buffer: Buffer,
     pub lang: &'static Lang,
@@ -149,6 +158,26 @@ impl Editor {
             self.syntax = adopted.or_else(|| Syntax::new(self.lang, &self.buffer.rope));
         }
         self.syntax.as_mut()
+    }
+
+    /// A copy of this view's carets + scroll for a second pane.
+    pub fn snapshot(&self) -> ViewSnap {
+        ViewSnap { sels: self.sels.clone(), primary: self.primary, scroll: self.scroll, view: view::ViewState::default() }
+    }
+
+    /// Swap the live view state with a parked pane's (split view). Carets
+    /// are clamped: the other pane may have edited the buffer meanwhile.
+    pub fn swap_view(&mut self, snap: &mut ViewSnap) {
+        std::mem::swap(&mut self.sels, &mut snap.sels);
+        std::mem::swap(&mut self.primary, &mut snap.primary);
+        std::mem::swap(&mut self.scroll, &mut snap.scroll);
+        std::mem::swap(&mut self.view, &mut snap.view);
+        let len = self.buffer.len_chars();
+        for s in &mut self.sels {
+            s.anchor = s.anchor.min(len);
+            s.head = s.head.min(len);
+        }
+        self.primary = self.primary.min(self.sels.len().saturating_sub(1));
     }
 
     pub fn primary_sel(&self) -> Selection {

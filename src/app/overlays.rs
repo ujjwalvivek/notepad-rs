@@ -92,6 +92,8 @@ pub const MENU_BAR: &[(&str, &[Option<Command>])] = &[
             Some(NextBookmark),
             Some(PrevBookmark),
             None,
+            Some(ToggleSplit),
+            Some(FocusOtherPane),
             Some(NextTab),
             Some(PrevTab),
             None,

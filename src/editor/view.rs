@@ -715,7 +715,7 @@ impl Editor {
 
     // ------------------------------------------------------------ paint
 
-    pub fn paint(&mut self, gfx: &mut Gfx, theme: &Theme, opts: &PaintOpts) {
+    pub fn paint(&mut self, gfx: &Gfx, theme: &Theme, opts: &PaintOpts) {
         let rect = self.view.rect;
         let line_h = gfx.line_h;
         gfx.fill(rect, theme.editor_bg);

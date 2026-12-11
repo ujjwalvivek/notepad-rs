@@ -65,6 +65,8 @@ pub enum Command {
     PrevTab,
     ToggleRestoreSession,
     OpenSettingsFile,
+    ToggleSplit,
+    FocusOtherPane,
     // Document (parameterized; from status bar popups / palette)
     SetLanguage(&'static str),
     SetEol(Eol),
@@ -139,6 +141,8 @@ pub static COMMANDS: &[CommandInfo] = cmds! {
     ToggleBookmark, "Toggle Bookmark", ["ctrl+f2"];
     NextBookmark, "Next Bookmark", ["f2"];
     PrevBookmark, "Previous Bookmark", ["shift+f2"];
+    ToggleSplit, "Split Editor Right / Close Split", ["ctrl+\\"];
+    FocusOtherPane, "Focus Other Pane", ["f6"];
     NextTab, "Next Tab", ["ctrl+tab", "ctrl+pagedown"];
     PrevTab, "Previous Tab", ["ctrl+shift+tab", "ctrl+pageup"];
     ToggleRestoreSession, "Restore Session on Startup", [];
@@ -199,6 +203,7 @@ fn parse_vk(key: &str) -> Option<VIRTUAL_KEY> {
         "[" => VK_OEM_4,
         "]" => VK_OEM_6,
         "," => VK_OEM_COMMA,
+        "\\" => VK_OEM_5,
         "add" => VK_ADD,
         "subtract" => VK_SUBTRACT,
         k if k.starts_with('f') && k.len() > 1 => {
