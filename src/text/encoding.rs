@@ -108,51 +108,72 @@ pub fn detect_eol(bytes: &[u8]) -> Eol {
     }
 }
 
-/// Replace CRLF / CR with LF. Borrows when there is nothing to change.
-fn normalize(text: String) -> String {
-    if !text.as_bytes().contains(&b'\r') {
-        return text;
+/// Normalize CRLF / CR to LF in place (one byte-level pass; CR and LF are
+/// ASCII so UTF-8 stays valid) and report the dominant line ending.
+fn normalize_bytes(mut v: Vec<u8>) -> (Vec<u8>, Eol) {
+    let newlines = v.iter().filter(|&&b| b == b'\n').count();
+    if !v.contains(&b'\r') {
+        return (v, if newlines > 0 { Eol::Lf } else { Eol::platform() });
     }
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\r' {
-            if chars.peek() == Some(&'\n') {
-                chars.next();
+    let (mut crlf, mut cr) = (0usize, 0usize);
+    let (mut w, mut r) = (0usize, 0usize);
+    let n = v.len();
+    while r < n {
+        match v[r..].iter().position(|&b| b == b'\r') {
+            None => {
+                v.copy_within(r..n, w);
+                w += n - r;
+                break;
             }
-            out.push('\n');
-        } else {
-            out.push(c);
+            Some(off) => {
+                v.copy_within(r..r + off, w);
+                w += off;
+                r += off;
+                if r + 1 < n && v[r + 1] == b'\n' {
+                    crlf += 1;
+                    r += 2;
+                } else {
+                    cr += 1;
+                    r += 1;
+                }
+                v[w] = b'\n';
+                w += 1;
+            }
         }
     }
-    out
+    v.truncate(w);
+    let lf = newlines - crlf;
+    let eol = if crlf >= lf && crlf >= cr {
+        Eol::Crlf
+    } else if cr > lf {
+        Eol::Cr
+    } else {
+        Eol::Lf
+    };
+    (v, eol)
+}
+
+fn into_string(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 /// Decode file bytes: BOM sniffing, then strict UTF-8, then Windows-1252.
-pub fn decode(bytes: &[u8]) -> (String, Encoding, Eol) {
-    let (text, encoding) = if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        (String::from_utf8_lossy(rest).into_owned(), Encoding::Utf8Bom)
-    } else if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
-        (
-            encoding_rs::UTF_16LE.decode_without_bom_handling(rest).0.into_owned(),
-            Encoding::Utf16Le,
-        )
-    } else if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
-        (
-            encoding_rs::UTF_16BE.decode_without_bom_handling(rest).0.into_owned(),
-            Encoding::Utf16Be,
-        )
+/// Takes ownership so UTF-8 files (the common case) are never copied.
+pub fn decode(mut bytes: Vec<u8>) -> (String, Encoding, Eol) {
+    let (text_bytes, encoding) = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        bytes.drain(..3);
+        (bytes, Encoding::Utf8Bom)
+    } else if bytes.starts_with(&[0xFF, 0xFE]) {
+        (encoding_rs::UTF_16LE.decode_without_bom_handling(&bytes[2..]).0.into_owned().into_bytes(), Encoding::Utf16Le)
+    } else if bytes.starts_with(&[0xFE, 0xFF]) {
+        (encoding_rs::UTF_16BE.decode_without_bom_handling(&bytes[2..]).0.into_owned().into_bytes(), Encoding::Utf16Be)
+    } else if std::str::from_utf8(&bytes).is_ok() {
+        (bytes, Encoding::Utf8)
     } else {
-        match std::str::from_utf8(bytes) {
-            Ok(text) => (text.to_owned(), Encoding::Utf8),
-            Err(_) => (
-                encoding_rs::WINDOWS_1252.decode_without_bom_handling(bytes).0.into_owned(),
-                Encoding::Windows1252,
-            ),
-        }
+        (encoding_rs::WINDOWS_1252.decode_without_bom_handling(&bytes).0.into_owned().into_bytes(), Encoding::Windows1252)
     };
-    let eol = detect_eol(text.as_bytes());
-    (normalize(text), encoding, eol)
+    let (normalized, eol) = normalize_bytes(text_bytes);
+    (into_string(normalized), encoding, eol)
 }
 
 /// Encode LF-normalized editor text back to file bytes.
@@ -196,14 +217,14 @@ mod tests {
     use super::*;
 
     fn roundtrip(bytes: &[u8]) -> Vec<u8> {
-        let (text, encoding, eol) = decode(bytes);
+        let (text, encoding, eol) = decode(bytes.to_vec());
         encode(&text, encoding, eol)
     }
 
     #[test]
     fn utf8_crlf_roundtrips() {
         let bytes = b"a\r\nb\r\n".to_vec();
-        let (text, encoding, eol) = decode(&bytes);
+        let (text, encoding, eol) = decode(bytes.clone());
         assert_eq!(text, "a\nb\n");
         assert_eq!(encoding, Encoding::Utf8);
         assert_eq!(eol, Eol::Crlf);
@@ -219,7 +240,7 @@ mod tests {
     #[test]
     fn utf16le_roundtrips() {
         let bytes = vec![0xFF, 0xFE, b'x', 0x00, b'\n', 0x00];
-        let (text, encoding, eol) = decode(&bytes);
+        let (text, encoding, eol) = decode(bytes.clone());
         assert_eq!(text, "x\n");
         assert_eq!(encoding, Encoding::Utf16Le);
         assert_eq!(eol, Eol::Lf);
@@ -235,7 +256,7 @@ mod tests {
     #[test]
     fn windows1252_roundtrips() {
         let bytes = vec![0xE9, b'\n'];
-        let (text, encoding, _) = decode(&bytes);
+        let (text, encoding, _) = decode(bytes.clone());
         assert_eq!(text, "\u{00E9}\n");
         assert_eq!(encoding, Encoding::Windows1252);
         assert_eq!(roundtrip(&bytes), bytes);
@@ -244,12 +265,31 @@ mod tests {
     #[test]
     fn cr_only_roundtrips() {
         let bytes = b"a\rb\r".to_vec();
-        assert_eq!(decode(&bytes).2, Eol::Cr);
+        assert_eq!(decode(bytes.clone()).2, Eol::Cr);
         assert_eq!(roundtrip(&bytes), bytes);
     }
 
     #[test]
     fn empty_file_uses_platform_eol() {
-        assert_eq!(decode(b"").2, Eol::platform());
+        assert_eq!(decode(Vec::new()).2, Eol::platform());
+    }
+}
+
+#[cfg(test)]
+mod more_tests {
+    use super::*;
+
+    #[test]
+    fn mixed_endings_normalize() {
+        let (t, _, eol) = decode(b"a\r\nb\rc\nd\r\n".to_vec());
+        assert_eq!(t, "a\nb\nc\nd\n");
+        assert_eq!(eol, Eol::Crlf);
+    }
+
+    #[test]
+    fn trailing_lone_cr() {
+        let (t, _, eol) = decode(b"x\r".to_vec());
+        assert_eq!(t, "x\n");
+        assert_eq!(eol, Eol::Cr);
     }
 }

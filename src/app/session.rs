@@ -256,10 +256,31 @@ pub fn read_draft(name: &str) -> Option<String> {
     std::fs::read_to_string(recovery_dir().join(name)).ok()
 }
 
-pub fn write_draft(name: &str, text: &str) {
-    let dir = recovery_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    let _ = crate::app::document::write_atomic(&dir.join(name), text.as_bytes());
+/// Write a recovery draft. While editing it runs off the UI thread (a rope
+/// clone is O(1), so a 100 MB dirty buffer never stalls typing); on exit
+/// (`sync`) it completes before the process ends.
+pub fn write_draft(name: &str, rope: ropey::Rope, sync: bool) {
+    let path = recovery_dir().join(name);
+    let job = move || {
+        let _ = std::fs::create_dir_all(recovery_dir());
+        let tmp = path.with_extension("tmp");
+        let write = || -> std::io::Result<()> {
+            use std::io::Write;
+            let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+            for chunk in rope.chunks() {
+                f.write_all(chunk.as_bytes())?;
+            }
+            f.flush()?;
+            drop(f);
+            std::fs::rename(&tmp, &path)
+        };
+        let _ = write();
+    };
+    if sync {
+        job();
+    } else {
+        std::thread::spawn(job);
+    }
 }
 
 /// Delete draft files not referenced by `keep`.

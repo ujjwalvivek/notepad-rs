@@ -47,8 +47,7 @@ impl Document {
 
     pub fn open(id: u64, path: &Path, wrap: bool) -> std::io::Result<Self> {
         let bytes = std::fs::read(path)?;
-        let (text, encoding, eol) = encoding::decode(&bytes);
-        drop(bytes);
+        let (text, encoding, eol) = encoding::decode(bytes);
         let lang = syntax::for_path(Some(path));
         let mut editor = Editor::new(&text, lang);
         // Wrapping very large files is slow to lay out; start unwrapped.
@@ -110,7 +109,7 @@ impl Document {
     pub fn reload(&mut self) -> std::io::Result<()> {
         let Some(path) = self.path.clone() else { return Ok(()) };
         let bytes = std::fs::read(&path)?;
-        let (text, encoding, eol) = encoding::decode(&bytes);
+        let (text, encoding, eol) = encoding::decode(bytes);
         let (line, col) = self.editor.caret_line_col();
         let (wrap, scroll) = (self.editor.wrap, self.editor.scroll);
         let lang = self.editor.lang;
@@ -186,5 +185,27 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         },
         // Folder not writable (or similar): write in place.
         Err(_) => std::fs::write(path, bytes),
+    }
+}
+
+#[cfg(test)]
+mod timing {
+    #[test]
+    #[ignore]
+    fn print_load_timings() {
+        let path = std::env::var("NP_BIG").expect("NP_BIG");
+        let t = std::time::Instant::now();
+        let bytes = std::fs::read(&path).unwrap();
+        let read = t.elapsed();
+        let t = std::time::Instant::now();
+        let (text, _, _) = crate::text::encoding::decode(bytes);
+        let decode = t.elapsed();
+        let t = std::time::Instant::now();
+        let ed = crate::editor::Editor::new(&text, crate::text::syntax::plain());
+        let editor = t.elapsed();
+        let t = std::time::Instant::now();
+        let rope = ropey::Rope::from_str(&text);
+        let rope_only = t.elapsed();
+        eprintln!("read {read:?} decode {decode:?} editor::new {editor:?} (rope alone {rope_only:?}) lines {}", ed.buffer.len_lines() + rope.len_lines() * 0);
     }
 }

@@ -400,8 +400,16 @@ impl App {
         self.docs.push(doc);
     }
 
-    /// Write session + drafts (debounced while typing, immediate on exit).
+    /// Write session + drafts (debounced while typing, synchronous on exit).
     pub fn persist(&mut self) {
+        self.persist_with(false);
+    }
+
+    pub fn persist_now(&mut self) {
+        self.persist_with(true);
+    }
+
+    fn persist_with(&mut self, sync: bool) {
         let mut tabs = Vec::new();
         let mut keep = Vec::new();
         let restore = self.settings.restore_session;
@@ -413,7 +421,7 @@ impl App {
             let draft = if dirty && restore {
                 let version = doc.editor.buffer.version();
                 if doc.draft_version != version {
-                    session::write_draft(&doc.draft, &doc.editor.buffer.rope.to_string());
+                    session::write_draft(&doc.draft, doc.editor.buffer.rope.clone(), sync);
                     doc.draft_version = version;
                 }
                 keep.push(doc.draft.clone());
@@ -595,7 +603,7 @@ impl App {
                     }
                 }
                 if ok {
-                    self.persist();
+                    self.persist_now();
                     host.destroy();
                 }
             }
@@ -603,7 +611,7 @@ impl App {
                 for d in &mut self.docs {
                     d.editor.buffer.mark_saved();
                 }
-                self.persist();
+                self.persist_now();
                 host.destroy();
             }
         }
@@ -611,12 +619,12 @@ impl App {
 
     fn on_close_requested(&mut self) -> bool {
         if self.settings.restore_session {
-            self.persist();
+            self.persist_now();
             return true;
         }
         let dirty = self.docs.iter().filter(|d| d.is_dirty()).count();
         if dirty == 0 {
-            self.persist();
+            self.persist_now();
             return true;
         }
         self.prompt = Some(Prompt {
@@ -1707,7 +1715,7 @@ impl Handler for App {
                 host.invalidate();
                 return close;
             }
-            Event::SessionEnding => self.persist(),
+            Event::SessionEnding => self.persist_now(),
         }
         true
     }
