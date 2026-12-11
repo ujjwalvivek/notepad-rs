@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- notepad-rs: a notepad crab. Page body (Rust-orange binding, code lines,
+       Rust-orange caret), googly eyes on stalks, Rust-orange pincers and legs. One dark
+       sticker outline so it reads on light and dark backgrounds. -->
+  <g transform="rotate(-6 256 270)" stroke="#17181A" stroke-linejoin="round" stroke-linecap="round">
+
+    <!-- legs: dark under-stroke, orange over it -->
+    <g fill="none">
+      <path d="M168 418 L138 452 M196 430 L180 470 M344 418 L374 452 M316 430 L332 470" stroke-width="34"/>
+      <path d="M168 418 L138 452 M196 430 L180 470 M344 418 L374 452 M316 430 L332 470" stroke="#F26B3A" stroke-width="16"/>
+    </g>
+
+    <!-- arms -->
+    <g fill="none">
+      <path d="M156 300 Q120 302 104 262 M356 300 Q392 302 408 262" stroke-width="34"/>
+      <path d="M156 300 Q120 302 104 262 M356 300 Q392 302 408 262" stroke="#F26B3A" stroke-width="16"/>
+    </g>
+
+    <!-- pincers: a disc with a wedge bitten out, mirrored for the right side -->
+    <g fill="#F26B3A" stroke-width="14">
+      <path d="M131.8 216.6 A52 52 0 1 1 87.5 198.2 L92 250 Z"/>
+      <path transform="translate(512 0) scale(-1 1)" d="M131.8 216.6 A52 52 0 1 1 87.5 198.2 L92 250 Z"/>
+    </g>
+
+    <!-- eye stalks -->
+    <path d="M208 170 L198 112 M304 170 L314 112" fill="none" stroke-width="14"/>
+
+    <!-- page -->
+    <rect x="150" y="160" width="212" height="272" rx="26" fill="#F4F1E8" stroke-width="16"/>
+    <!-- binding in the same Rust orange as the claws -->
+    <path d="M158 210 V186 Q158 168 176 168 H336 Q354 168 354 186 V210 Z" fill="#F26B3A" stroke="none"/>
+    <path d="M154 212 H358" fill="none" stroke-width="10"/>
+    <!-- spiral rings -->
+    <g fill="#DCDCDC" stroke-width="7">
+      <rect x="181" y="142" width="14" height="40" rx="7"/>
+      <rect x="219" y="142" width="14" height="40" rx="7"/>
+      <rect x="257" y="142" width="14" height="40" rx="7"/>
+      <rect x="295" y="142" width="14" height="40" rx="7"/>
+      <rect x="333" y="142" width="14" height="40" rx="7"/>
+    </g>
+
+    <!-- face on the page -->
+    <ellipse cx="196" cy="258" rx="17" ry="9" fill="#FF8FA3" stroke="none" opacity="0.75"/>
+    <ellipse cx="316" cy="258" rx="17" ry="9" fill="#FF8FA3" stroke="none" opacity="0.75"/>
+    <path d="M228 246 Q256 272 284 246" fill="none" stroke-width="11"/>
+
+    <!-- code lines and the caret -->
+    <g fill="none" stroke-width="12">
+      <path d="M186 312 H322" stroke="#8A8D93"/>
+      <path d="M206 346 H300" stroke="#8A8D93"/>
+      <path d="M186 380 H262" stroke="#8A8D93"/>
+      <path d="M282 366 V396" stroke="#F26B3A" stroke-width="11"/>
+    </g>
+
+    <!-- googly eyes -->
+    <g stroke-width="14">
+      <circle cx="196" cy="94" r="40" fill="#FFFFFF"/>
+      <circle cx="318" cy="94" r="40" fill="#FFFFFF"/>
+    </g>
+    <g stroke="none" fill="#17181A">
+      <circle cx="206" cy="102" r="18"/>
+      <circle cx="328" cy="102" r="18"/>
+    </g>
+    <g stroke="none" fill="#FFFFFF">
+      <circle cx="212" cy="95" r="6"/>
+      <circle cx="334" cy="95" r="6"/>
+    </g>
+  </g>
+</svg>
