@@ -14,6 +14,8 @@ pub struct LiteSpec {
     pub log: bool,
     /// `$variables` (PowerShell) / `%vars%` (Batch).
     pub variables: bool,
+    /// Multi-line comment markers (`/* */`, `<# #>`).
+    pub block: Option<(&'static str, &'static str)>,
 }
 
 pub static SQL: LiteSpec = LiteSpec {
@@ -30,9 +32,10 @@ pub static SQL: LiteSpec = LiteSpec {
     ini: false,
     log: false,
     variables: false,
+    block: Some(("/*", "*/")),
 };
 
-pub static INI: LiteSpec = LiteSpec { comments: &[";", "#"], keywords: &["true", "false", "yes", "no", "on", "off"], case_insensitive: true, ini: true, log: false, variables: false };
+pub static INI: LiteSpec = LiteSpec { comments: &[";", "#"], keywords: &["true", "false", "yes", "no", "on", "off"], case_insensitive: true, ini: true, log: false, variables: false, block: None };
 
 pub static BATCH: LiteSpec = LiteSpec {
     comments: &["rem ", "::", "@rem "],
@@ -44,6 +47,7 @@ pub static BATCH: LiteSpec = LiteSpec {
     ini: false,
     log: false,
     variables: true,
+    block: None,
 };
 
 pub static POWERSHELL: LiteSpec = LiteSpec {
@@ -56,12 +60,75 @@ pub static POWERSHELL: LiteSpec = LiteSpec {
     ini: false,
     log: false,
     variables: true,
+    block: Some(("<#", "#>")),
 };
 
-pub static LOG: LiteSpec = LiteSpec { comments: &[], keywords: &[], case_insensitive: false, ini: false, log: true, variables: false };
+pub static LOG: LiteSpec = LiteSpec { comments: &[], keywords: &[], case_insensitive: false, ini: false, log: true, variables: false, block: None };
 
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
+}
+
+/// Does text before `line` leave a block comment open? Looks back at most
+/// 256K chars for the last open / close marker (viewport-only cost).
+pub fn block_open_before(rope: &ropey::Rope, line: usize, spec: &LiteSpec) -> bool {
+    let Some((open, close)) = spec.block else { return false };
+    let end = rope.line_to_char(line);
+    let start = end.saturating_sub(256 * 1024);
+    let text = rope.slice(start..end).to_string();
+    match (text.rfind(open), text.rfind(close)) {
+        (Some(o), Some(c)) => o > c,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+/// Highlight a line that may start inside a block comment. Returns the
+/// spans (char offsets) and whether the line ends inside one.
+pub fn highlight_line_state(line: &str, spec: &LiteSpec, in_block: bool) -> (Vec<(usize, usize, Token)>, bool) {
+    let Some((open, close)) = spec.block else { return (highlight_line(line, spec), false) };
+    let mut spans = Vec::new();
+    let mut pos = 0usize; // byte offset
+    let mut inside = in_block;
+    let chars_to = |b: usize| line[..b].chars().count();
+    loop {
+        if inside {
+            match line[pos..].find(close) {
+                Some(i) => {
+                    let end = pos + i + close.len();
+                    spans.push((chars_to(pos), chars_to(end), Token::Comment));
+                    pos = end;
+                    inside = false;
+                }
+                None => {
+                    spans.push((chars_to(pos), chars_to(line.len()), Token::Comment));
+                    return (spans, true);
+                }
+            }
+        } else {
+            let next_open = line[pos..].find(open).map(|i| pos + i);
+            let code_end = next_open.unwrap_or(line.len());
+            let base = chars_to(pos);
+            let code = highlight_line(&line[pos..code_end], spec);
+            // A line comment inside the code segment swallows the rest
+            // of the line, including any block-comment opener.
+            let line_comment = code.last().filter(|s| s.2 == Token::Comment && s.1 == line[pos..code_end].chars().count()).is_some();
+            spans.extend(code.into_iter().map(|(a, b, t)| (a + base, b + base, t)));
+            match next_open {
+                Some(o) if !line_comment => {
+                    pos = o;
+                    inside = true;
+                }
+                Some(_) => {
+                    if let Some(last) = spans.last_mut() {
+                        last.1 = chars_to(line.len());
+                    }
+                    return (spans, false);
+                }
+                None => return (spans, false),
+            }
+        }
+    }
 }
 
 /// Highlight one line; spans are char offsets within the line.
@@ -191,6 +258,27 @@ mod tests {
     fn ini_sections_and_keys() {
         assert_eq!(highlight_line("[core]", &INI), vec![(0, 6, Token::Tag)]);
         assert_eq!(highlight_line("name = x", &INI)[0], (0, 5, Token::Property));
+    }
+
+    #[test]
+    fn block_comments_span_lines() {
+        let (a, open) = highlight_line_state("SELECT 1 /* start", &SQL, false);
+        assert!(open);
+        assert_eq!(a.last().unwrap(), &(9, 17, Token::Comment));
+        let (b, open) = highlight_line_state("still comment */ FROM t", &SQL, true);
+        assert!(!open);
+        assert_eq!(b[0], (0, 16, Token::Comment));
+        assert!(b.contains(&(17, 21, Token::Keyword)));
+        let (c, open) = highlight_line_state("x -- not /* a block", &SQL, false);
+        assert!(!open);
+        assert_eq!(c.last().unwrap().2, Token::Comment);
+    }
+
+    #[test]
+    fn block_state_from_rope() {
+        let rope = ropey::Rope::from_str("<#\nhelp text\n#>\nGet-Item\n");
+        assert!(block_open_before(&rope, 1, &POWERSHELL));
+        assert!(!block_open_before(&rope, 3, &POWERSHELL));
     }
 
     #[test]

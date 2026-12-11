@@ -236,8 +236,10 @@ impl Editor {
         let last = (last + 40).min(self.buffer.len_lines() - 1);
         let rope = self.buffer.rope.clone();
         if let (false, Some(spec)) = (self.lang.has_grammar(), self.lang.lite) {
+            let mut in_block = crate::text::lite::block_open_before(&rope, first, spec);
             for line in first..=last {
-                let spans = crate::text::lite::highlight_line(&self.buffer.line_text(line), spec);
+                let (spans, open) = crate::text::lite::highlight_line_state(&self.buffer.line_text(line), spec, in_block);
+                in_block = open;
                 if !spans.is_empty() {
                     by_line.insert(line, spans);
                 }
