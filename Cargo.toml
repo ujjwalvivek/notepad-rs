@@ -1,45 +1,76 @@
 [package]
 name = "notepad-rs"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "A mini Notepad++ for Windows: pure Rust + GPUI, compact dark squared-off editor."
+description = "A mini Notepad++ that feels like a very lite Zed: native Win32 + Direct2D, instant start."
 license = "Apache-2.0"
+build = "scripts/build.rs"
 
 [dependencies]
-# Single facade dep: gpui-kit pins the matching GPUI + gpui-component set.
-# Editor widget (v1) = gpui-component's Editor/EditorState. See DESIGN.md
-# ("Editor escape hatch") for the pre-agreed triggers to replace it.
-gpui-kit = { version = "0.13", features = [
-    "tree-sitter-rust",
-    "tree-sitter-markdown",
-    "tree-sitter-toml",
-    "tree-sitter-python",
-    "tree-sitter-javascript",
-    "tree-sitter-typescript",
-    "tree-sitter-html",
-    "tree-sitter-css",
-    "tree-sitter-c",
-    "tree-sitter-cpp",
-    "tree-sitter-csharp",
-    "tree-sitter-go",
-    "tree-sitter-java",
-    "tree-sitter-bash",
-    "tree-sitter-yaml",
-    "tree-sitter-sql",
-    "tree-sitter-lua",
-    "tree-sitter-php",
-    "tree-sitter-ruby",
-] }
+# Text core: rope buffer (Zed-style), regex search, legacy encodings.
+ropey = "1.6"
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
 encoding_rs = "0.8"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-# Same version GPUI uses, to extract our HWND from its Window (for the
-# DWM square-corner opt-out in main.rs).
-raw-window-handle = "0.6"
+
+# Syntax highlighting: tree-sitter + a curated grammar set.
+tree-sitter = "0.27"
+tree-sitter-rust = "0.24"
+tree-sitter-python = "0.23"
+tree-sitter-javascript = "0.23"
+tree-sitter-typescript = "0.23"
+tree-sitter-json = "0.24"
+tree-sitter-toml-ng = "0.7"
+tree-sitter-html = "0.23"
+tree-sitter-css = "0.23"
+tree-sitter-c = "0.24"
+tree-sitter-cpp = "0.23"
+tree-sitter-c-sharp = "0.23"
+tree-sitter-go = "0.23"
+tree-sitter-java = "0.23"
+tree-sitter-bash = "0.23"
+tree-sitter-yaml = "0.7"
+tree-sitter-lua = "0.4"
+tree-sitter-md = "0.5"
+tree-sitter-php = "0.24"
+tree-sitter-ruby = "0.23"
+tree-sitter-sequel = "0.3"
+
+# Platform: raw Win32 + Direct2D/DirectWrite (our own lite "GPUI").
+windows-numerics = "0.2"
+
+[dependencies.windows]
+version = "0.61"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_Ime",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+]
 
 [target.'cfg(windows)'.build-dependencies]
 winres = "0.1"
 
 [profile.release]
+opt-level = 3
 lto = "thin"
+codegen-units = 1
+panic = "abort"
 strip = true
