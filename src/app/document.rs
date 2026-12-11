@@ -1,0 +1,190 @@
+//! A document = editor + the file-level truth the editor doesn't own:
+//! path, encoding, line ending, on-disk timestamp.
+
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use crate::editor::Editor;
+use crate::text::encoding::{self, Encoding, Eol};
+use crate::text::syntax;
+
+pub struct Document {
+    pub id: u64,
+    pub path: Option<PathBuf>,
+    pub encoding: Encoding,
+    pub eol: Eol,
+    pub editor: Editor,
+    /// "Untitled-N" number for unsaved docs.
+    pub untitled: usize,
+    pub disk_mtime: Option<SystemTime>,
+    saved_meta: (Encoding, Eol),
+    /// Recovery draft file name (stable per tab).
+    pub draft: String,
+    pub draft_version: u64,
+}
+
+fn mtime(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+impl Document {
+    pub fn untitled(id: u64, number: usize, wrap: bool) -> Self {
+        let mut editor = Editor::new("", syntax::plain());
+        editor.wrap = wrap;
+        Self {
+            id,
+            path: None,
+            encoding: Encoding::Utf8,
+            eol: Eol::platform(),
+            editor,
+            untitled: number,
+            disk_mtime: None,
+            saved_meta: (Encoding::Utf8, Eol::platform()),
+            draft: format!("draft-{}-{id}.txt", std::process::id()),
+            draft_version: 0,
+        }
+    }
+
+    pub fn open(id: u64, path: &Path, wrap: bool) -> std::io::Result<Self> {
+        let bytes = std::fs::read(path)?;
+        let (text, encoding, eol) = encoding::decode(&bytes);
+        drop(bytes);
+        let lang = syntax::for_path(Some(path));
+        let mut editor = Editor::new(&text, lang);
+        // Wrapping very large files is slow to lay out; start unwrapped.
+        editor.wrap = wrap && text.len() < 4 * 1024 * 1024;
+        Ok(Self {
+            id,
+            path: Some(path.to_path_buf()),
+            encoding,
+            eol,
+            editor,
+            untitled: 0,
+            disk_mtime: mtime(path),
+            saved_meta: (encoding, eol),
+            draft: format!("draft-{}-{id}.txt", std::process::id()),
+            draft_version: 0,
+        })
+    }
+
+    pub fn title(&self) -> String {
+        match &self.path {
+            Some(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string()),
+            None => format!("Untitled-{}", self.untitled),
+        }
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.editor.buffer.is_dirty() || (self.encoding, self.eol) != self.saved_meta
+    }
+
+    /// Encode and write atomically (temp + rename), falling back to an
+    /// in-place write where the folder isn't writable.
+    pub fn save_to(&mut self, path: &Path) -> std::io::Result<()> {
+        let text = self.editor.buffer.rope.to_string();
+        let bytes = encoding::encode(&text, self.encoding, self.eol);
+        write_atomic(path, &bytes)?;
+        let first_save = self.path.as_deref() != Some(path);
+        self.path = Some(path.to_path_buf());
+        self.editor.buffer.mark_saved();
+        self.saved_meta = (self.encoding, self.eol);
+        self.disk_mtime = mtime(path);
+        if first_save {
+            let lang = syntax::for_path(Some(path));
+            if lang.id != self.editor.lang.id {
+                self.editor.set_language(lang);
+            }
+        }
+        Ok(())
+    }
+
+    /// Has the file changed on disk since we loaded/saved it?
+    pub fn changed_on_disk(&self) -> bool {
+        match (&self.path, self.disk_mtime) {
+            (Some(p), Some(t)) => mtime(p).map(|now| now != t).unwrap_or(false),
+            _ => false,
+        }
+    }
+
+    /// Re-read the file, keeping the caret line.
+    pub fn reload(&mut self) -> std::io::Result<()> {
+        let Some(path) = self.path.clone() else { return Ok(()) };
+        let bytes = std::fs::read(&path)?;
+        let (text, encoding, eol) = encoding::decode(&bytes);
+        let (line, col) = self.editor.caret_line_col();
+        let (wrap, scroll) = (self.editor.wrap, self.editor.scroll);
+        let lang = self.editor.lang;
+        self.editor = Editor::new(&text, lang);
+        self.editor.wrap = wrap;
+        self.editor.scroll = scroll;
+        let line = line.min(self.editor.buffer.len_lines() - 1);
+        let pos = self.editor.buffer.rope.line_to_char(line) + col.min(self.editor.buffer.line_len(line));
+        self.editor.set_caret(pos);
+        self.encoding = encoding;
+        self.eol = eol;
+        self.saved_meta = (encoding, eol);
+        self.disk_mtime = mtime(&path);
+        Ok(())
+    }
+
+    /// Re-decode the file with an explicit encoding (status bar "Reopen with").
+    pub fn reopen_with(&mut self, enc: Encoding) -> std::io::Result<()> {
+        let Some(path) = self.path.clone() else { return Ok(()) };
+        let bytes = std::fs::read(&path)?;
+        let text = match enc {
+            Encoding::Windows1252 => encoding_rs::WINDOWS_1252.decode_without_bom_handling(&bytes).0.into_owned(),
+            Encoding::Utf16Le => encoding_rs::UTF_16LE.decode_with_bom_removal(&bytes).0.into_owned(),
+            Encoding::Utf16Be => encoding_rs::UTF_16BE.decode_with_bom_removal(&bytes).0.into_owned(),
+            _ => encoding_rs::UTF_8.decode_with_bom_removal(&bytes).0.into_owned(),
+        };
+        let eol = encoding::detect_eol(text.as_bytes());
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let lang = self.editor.lang;
+        let wrap = self.editor.wrap;
+        self.editor = Editor::new(&text, lang);
+        self.editor.wrap = wrap;
+        self.encoding = enc;
+        self.eol = eol;
+        self.saved_meta = (enc, eol);
+        Ok(())
+    }
+
+    /// Replace the buffer with recovered draft text as one undoable edit,
+    /// so the tab shows dirty and undo returns to the file on disk.
+    pub fn apply_draft(&mut self, draft: &str) {
+        let len = self.editor.buffer.len_chars();
+        if self.editor.buffer.rope == draft {
+            return;
+        }
+        self.editor.apply(
+            vec![(0..len, draft.to_string())],
+            vec![crate::text::buffer::Selection::caret(0)],
+            crate::text::buffer::EditKind::Other,
+        );
+        if self.path.is_none() {
+            self.editor.buffer.mark_unsaved();
+        }
+    }
+
+    pub fn set_saved_meta(&mut self, encoding: Encoding, eol: Eol) {
+        self.encoding = encoding;
+        self.eol = eol;
+        self.saved_meta = (encoding, eol);
+    }
+}
+
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.notepad-rs-{}.tmp", std::process::id()));
+    match std::fs::write(&tmp, bytes) {
+        Ok(()) => match std::fs::rename(&tmp, path) {
+            Ok(()) => Ok(()),
+            Err(_) => {
+                let _ = std::fs::remove_file(&tmp);
+                std::fs::write(path, bytes)
+            }
+        },
+        // Folder not writable (or similar): write in place.
+        Err(_) => std::fs::write(path, bytes),
+    }
+}

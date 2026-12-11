@@ -73,6 +73,8 @@ pub struct Editor {
     pub lang: &'static Lang,
     syntax: Option<Syntax>,
     syntax_tried: bool,
+    /// Startup parse running off-thread: (buffer version, result).
+    bg_parse: Option<(u64, std::sync::mpsc::Receiver<Option<tree_sitter::Tree>>)>,
     pub sels: Vec<Selection>,
     pub primary: usize,
     pub wrap: bool,
@@ -102,6 +104,7 @@ impl Editor {
             lang,
             syntax: None,
             syntax_tried: false,
+            bg_parse: None,
             sels: vec![Selection::caret(0)],
             primary: 0,
             wrap: false,
@@ -120,19 +123,32 @@ impl Editor {
         self.lang = lang;
         self.syntax = None;
         self.syntax_tried = false;
+        self.bg_parse = None;
         self.view.invalidate();
+    }
+
+    /// Start parsing off-thread (startup, before the first paint).
+    pub fn parse_in_background(&mut self) {
+        if !self.syntax_tried && self.bg_parse.is_none() {
+            let rx = syntax::parse_in_background(self.lang, self.buffer.rope.clone());
+            self.bg_parse = rx.map(|rx| (self.buffer.version(), rx));
+        }
     }
 
     pub fn syntax(&mut self) -> Option<&mut Syntax> {
         if !self.syntax_tried {
             self.syntax_tried = true;
-            self.syntax = Syntax::new(self.lang, &self.buffer.rope);
+            let adopted = match self.bg_parse.take() {
+                Some((version, rx)) if version == self.buffer.version() => rx
+                    .recv()
+                    .ok()
+                    .flatten()
+                    .and_then(|tree| Syntax::from_background(self.lang, &self.buffer.rope, tree)),
+                _ => None,
+            };
+            self.syntax = adopted.or_else(|| Syntax::new(self.lang, &self.buffer.rope));
         }
         self.syntax.as_mut()
-    }
-
-    pub fn has_highlighting(&self) -> bool {
-        self.lang.has_grammar() && self.buffer.rope.len_bytes() <= syntax::MAX_HIGHLIGHT_BYTES
     }
 
     pub fn primary_sel(&self) -> Selection {

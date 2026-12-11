@@ -169,14 +169,6 @@ impl Buffer {
         self.break_coalescing = true;
     }
 
-    pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
-    }
-
-    pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
-    }
-
     pub fn take_pending(&mut self) -> Vec<AppliedEdit> {
         std::mem::take(&mut self.pending)
     }

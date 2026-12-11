@@ -16,8 +16,6 @@ use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows::Win32::Graphics::Imaging::*;
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows_numerics::Vector2;
 
 /// RGBA color, 0xRRGGBBAA.
@@ -67,9 +65,6 @@ impl Rect {
     pub fn inset(&self, dx: f32, dy: f32) -> Rect {
         Rect::new(self.x + dx, self.y + dy, (self.w - 2.0 * dx).max(0.0), (self.h - 2.0 * dy).max(0.0))
     }
-    pub fn center_y(&self) -> f32 {
-        self.y + self.h / 2.0
-    }
     fn d2d(&self) -> D2D_RECT_F {
         D2D_RECT_F { left: self.x, top: self.y, right: self.x + self.w, bottom: self.y + self.h }
     }
@@ -102,12 +97,9 @@ pub mod icons {
     pub const ADD: &str = "\u{E710}";
     pub const CHEVRON_DOWN: &str = "\u{E70D}";
     pub const CHEVRON_RIGHT: &str = "\u{E76C}";
-    pub const CHEVRON_UP: &str = "\u{E70E}";
     pub const ARROW_UP: &str = "\u{E74A}";
     pub const ARROW_DOWN: &str = "\u{E74B}";
-    pub const SEARCH: &str = "\u{E721}";
     pub const CHECK: &str = "\u{E73E}";
-    pub const MORE: &str = "\u{E712}";
 }
 
 struct Formats {
@@ -126,8 +118,6 @@ pub struct Gfx {
     rt: Option<ID2D1HwndRenderTarget>,
     brushes: RefCell<HashMap<u32, ID2D1SolidColorBrush>>,
     formats: Formats,
-    ui_family: &'static str,
-    icon_family: &'static str,
     mono_family: &'static str,
     /// Editor font size (DIPs), char advance and uniform line height.
     pub mono_size: f32,
@@ -135,7 +125,7 @@ pub struct Gfx {
     pub line_h: f32,
     dpi: f32,
     generation: u64,
-    icon_png: &'static [u8],
+    icon_bgra: &'static [u8],
     icon: Option<ID2D1Bitmap>,
 }
 
@@ -150,7 +140,7 @@ fn pick(collection: &IDWriteFontCollection, candidates: &[&'static str]) -> &'st
 }
 
 impl Gfx {
-    pub fn new(hwnd: HWND, dpi: f32, mono_size: f32, icon_png: &'static [u8]) -> windows::core::Result<Self> {
+    pub fn new(hwnd: HWND, dpi: f32, mono_size: f32, icon_bgra: &'static [u8]) -> windows::core::Result<Self> {
         unsafe {
             let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
@@ -188,28 +178,18 @@ impl Gfx {
                 rt: None,
                 brushes: RefCell::new(HashMap::new()),
                 formats,
-                ui_family,
-                icon_family,
                 mono_family,
                 mono_size,
                 adv: 7.0,
                 line_h: 20.0,
                 dpi,
                 generation: 1,
-                icon_png,
+                icon_bgra,
                 icon: None,
             };
             gfx.set_mono_size(mono_size)?;
             Ok(gfx)
         }
-    }
-
-    pub fn ui_family(&self) -> &str {
-        self.ui_family
-    }
-
-    pub fn icon_family(&self) -> &str {
-        self.icon_family
     }
 
     pub fn generation(&self) -> u64 {
@@ -258,10 +238,6 @@ impl Gfx {
         }
     }
 
-    pub fn scale(&self) -> f32 {
-        self.dpi / 96.0
-    }
-
     pub fn resize(&mut self, width: u32, height: u32) {
         if let Some(rt) = &self.rt {
             unsafe {
@@ -277,8 +253,15 @@ impl Gfx {
         unsafe {
             let mut rc = windows::Win32::Foundation::RECT::default();
             let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(self.hwnd, &mut rc);
+            // Software D2D: no GPU driver load (~400 ms cold), and an
+            // editor's frames are cheap. NOTEPAD_GPU=1 opts into hardware.
+            let kind = if std::env::var_os("NOTEPAD_GPU").is_some() {
+                D2D1_RENDER_TARGET_TYPE_DEFAULT
+            } else {
+                D2D1_RENDER_TARGET_TYPE_SOFTWARE
+            };
             let props = D2D1_RENDER_TARGET_PROPERTIES {
-                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                r#type: kind,
                 pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE },
                 dpiX: self.dpi,
                 dpiY: self.dpi,
@@ -372,14 +355,6 @@ impl Gfx {
         self.fill(Rect::new(r.right() - 1.0, r.y, 1.0, r.h), color);
     }
 
-    pub fn line(&self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: Color) {
-        unsafe {
-            self.rt().SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            self.rt().DrawLine(Vector2 { X: x0, Y: y0 }, Vector2 { X: x1, Y: y1 }, &self.brush(color), width, None);
-            self.rt().SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
-        }
-    }
-
     pub fn push_clip(&self, r: Rect) {
         unsafe { self.rt().PushAxisAlignedClip(&r.d2d(), D2D1_ANTIALIAS_MODE_ALIASED) };
     }
@@ -462,7 +437,7 @@ impl Gfx {
         }
     }
 
-    /// The brand icon, decoded once per device via WIC.
+    /// The brand icon (bitmap created once per device).
     pub fn draw_icon(&mut self, r: Rect) {
         if self.icon.is_none() {
             self.icon = self.decode_icon().ok();
@@ -474,18 +449,48 @@ impl Gfx {
         }
     }
 
+    /// The icon is embedded as raw premultiplied BGRA (no WIC/COM at startup).
     fn decode_icon(&self) -> windows::core::Result<ID2D1Bitmap> {
+        let side = (self.icon_bgra.len() as f32 / 4.0).sqrt() as u32;
+        let props = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
         unsafe {
-            let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-            let stream = wic.CreateStream()?;
-            stream.InitializeFromMemory(self.icon_png)?;
-            let decoder = wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
-            let frame = decoder.GetFrame(0)?;
-            let converter = wic.CreateFormatConverter()?;
-            converter.Initialize(&frame, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut)?;
-            self.rt().CreateBitmapFromWicBitmap(&converter, None)
+            self.rt().CreateBitmap(
+                D2D_SIZE_U { width: side, height: side },
+                Some(self.icon_bgra.as_ptr() as *const _),
+                side * 4,
+                &props,
+            )
         }
     }
+}
+
+/// Load the UI and editor fonts on a background thread while the window
+/// is being created (DirectWrite's shared factory caches them process-wide).
+pub fn prewarm_fonts() {
+    std::thread::spawn(|| unsafe {
+        let Ok(dw) = DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED) else { return };
+        for family in ["Segoe UI Variable Text", "Cascadia Mono", "Segoe Fluent Icons"] {
+            if let Ok(f) = dw.CreateTextFormat(
+                &HSTRING::from(family),
+                None,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                13.0,
+                w!("en-us"),
+            ) {
+                let text: Vec<u16> = "Ag0 File {}()\u{E8BB}".encode_utf16().collect();
+                if let Ok(layout) = dw.CreateTextLayout(&text, &f, 500.0, 50.0) {
+                    let mut m = DWRITE_TEXT_METRICS::default();
+                    let _ = layout.GetMetrics(&mut m);
+                }
+            }
+        }
+    });
 }
 
 /// Encode a str to UTF-16 (helper for layouts).

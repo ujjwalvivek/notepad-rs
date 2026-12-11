@@ -7,10 +7,9 @@
 
 use crate::text::buffer::AppliedEdit;
 use ropey::Rope;
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex, OnceLock};
 use tree_sitter::{InputEdit, Language, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
 
 /// Files above this size open as plain text (still fast to edit).
@@ -164,38 +163,69 @@ struct Compiled {
     tokens: Vec<Option<Token>>,
 }
 
-thread_local! {
-    static COMPILED: RefCell<HashMap<&'static str, Option<Rc<Compiled>>>> = RefCell::new(HashMap::new());
+/// Compiled queries, shared across threads so startup can build the
+/// active language's query in the background while the window appears.
+static COMPILED: OnceLock<Mutex<HashMap<&'static str, Option<Arc<Compiled>>>>> = OnceLock::new();
+
+fn compiled(lang: &'static Lang) -> Option<Arc<Compiled>> {
+    let cache = COMPILED.get_or_init(|| Mutex::new(HashMap::new()));
+    // Holding the lock while compiling makes a racing caller wait for the
+    // in-flight compile instead of duplicating it.
+    let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+    map.entry(lang.id)
+        .or_insert_with(|| {
+            let (language, sources) = (lang.grammar?)();
+            // Try the full query set, then progressively fewer parts
+            // (combined queries can reference nodes a dialect lacks).
+            let mut query = None;
+            for n in (1..=sources.len()).rev() {
+                let source: String = sources[..n].join("\n");
+                if let Ok(q) = Query::new(&language, &source) {
+                    query = Some(q);
+                    break;
+                }
+            }
+            let query = query?;
+            let tokens = query.capture_names().iter().map(|n| token_for_capture(n)).collect();
+            Some(Arc::new(Compiled { language, query, tokens }))
+        })
+        .clone()
 }
 
-fn compiled(lang: &'static Lang) -> Option<Rc<Compiled>> {
-    COMPILED.with(|cache| {
-        cache
-            .borrow_mut()
-            .entry(lang.id)
-            .or_insert_with(|| {
-                let (language, sources) = (lang.grammar?)();
-                // Try the full query set, then progressively fewer parts
-                // (combined queries can reference nodes a dialect lacks).
-                let mut query = None;
-                for n in (1..=sources.len()).rev() {
-                    let source: String = sources[..n].join("\n");
-                    if let Ok(q) = Query::new(&language, &source) {
-                        query = Some(q);
-                        break;
-                    }
-                }
-                let query = query?;
-                let tokens = query.capture_names().iter().map(|n| token_for_capture(n)).collect();
-                Some(Rc::new(Compiled { language, query, tokens }))
-            })
-            .clone()
-    })
+/// Compile `lang`'s query and parse `rope` on a background thread
+/// (startup: overlaps with window / render-target creation). The editor
+/// adopts the tree with [`Syntax::from_background`].
+pub fn parse_in_background(lang: &'static Lang, rope: Rope) -> Option<std::sync::mpsc::Receiver<Option<Tree>>> {
+    if !lang.has_grammar() || rope.len_bytes() > MAX_HIGHLIGHT_BYTES {
+        return None;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let tree = compiled(lang).and_then(|c| {
+            let mut parser = Parser::new();
+            parser.set_language(&c.language).ok()?;
+            parse_rope(&mut parser, &rope, None)
+        });
+        let _ = tx.send(tree);
+    });
+    Some(rx)
+}
+
+fn parse_rope(parser: &mut Parser, rope: &Rope, old: Option<&Tree>) -> Option<Tree> {
+    let len = rope.len_bytes();
+    let mut read = |byte: usize, _: Point| -> &[u8] {
+        if byte >= len {
+            return &[];
+        }
+        let (chunk, chunk_start, _, _) = rope.chunk_at_byte(byte);
+        &chunk.as_bytes()[byte - chunk_start..]
+    };
+    parser.parse_with_options(&mut read, old, None)
 }
 
 /// Per-document syntax state.
 pub struct Syntax {
-    compiled: Rc<Compiled>,
+    compiled: Arc<Compiled>,
     parser: Parser,
     tree: Option<Tree>,
     stale: bool,
@@ -227,19 +257,19 @@ impl Syntax {
         self.stale = true;
     }
 
+    /// Adopt a tree parsed off-thread for exactly this text.
+    pub fn from_background(lang: &'static Lang, rope: &Rope, tree: Tree) -> Option<Self> {
+        let mut s = Self::new(lang, rope)?;
+        s.tree = Some(tree);
+        s.stale = false;
+        Some(s)
+    }
+
     fn reparse(&mut self, rope: &Rope) {
         if !self.stale {
             return;
         }
-        let len = rope.len_bytes();
-        let mut read = |byte: usize, _: Point| -> &[u8] {
-            if byte >= len {
-                return &[];
-            }
-            let (chunk, chunk_start, _, _) = rope.chunk_at_byte(byte);
-            &chunk.as_bytes()[byte - chunk_start..]
-        };
-        self.tree = self.parser.parse_with_options(&mut read, self.tree.as_ref(), None);
+        self.tree = parse_rope(&mut self.parser, rope, self.tree.as_ref());
         self.stale = false;
     }
 
@@ -322,5 +352,29 @@ mod tests {
         assert_eq!(for_path(Some(Path::new("a/b.RS"))).id, "rust");
         assert_eq!(for_path(Some(Path::new("x.tsx"))).id, "tsx");
         assert_eq!(for_path(Some(Path::new("notes"))).id, "text");
+    }
+}
+
+#[cfg(test)]
+mod timing {
+    use super::*;
+    #[test]
+    #[ignore]
+    fn print_highlight_timings() {
+        let text = std::fs::read_to_string("src/editor/view.rs").unwrap();
+        let rope = Rope::from_str(&text);
+        let t = std::time::Instant::now();
+        let lang = by_id("rust").unwrap();
+        compiled(lang);
+        let compile = t.elapsed();
+        let mut s = Syntax::new(lang, &rope).unwrap();
+        let t = std::time::Instant::now();
+        s.reparse(&rope);
+        let parse = t.elapsed();
+        let t = std::time::Instant::now();
+        let end = rope.line_to_byte(80);
+        let spans = s.highlight(&rope, 0..end);
+        let hl = t.elapsed();
+        eprintln!("compile {compile:?} parse {parse:?} highlight(80 lines) {hl:?} spans {}", spans.len());
     }
 }
