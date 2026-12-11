@@ -36,7 +36,7 @@ everything else one gesture away.
 
 | | |
 | --- | --- |
-| ![Open files rail with a split pair](docs/screenshots/rail-split.png) | ![Command bar](docs/screenshots/command-bar.png) |
+| ![Open files rail with a split pair](docs/screenshots/rail.png) | ![Command bar](docs/screenshots/command-bar.png) |
 | **Rail + split.** Hover the left edge for open files. Two split files show as one joined row; the focused half is marked. | **Command bar.** Most recently used files first; `Enter` flips back to the previous file. |
 | ![Floating find panel](docs/screenshots/find.png) | ![Light theme](docs/screenshots/light.png) |
 | **Find.** Incremental, case / whole word / regex, match ticks on the scrollbar, replace one or all. | **Light theme.** GPUI Default Light; one neutral grey ramp per theme. |
