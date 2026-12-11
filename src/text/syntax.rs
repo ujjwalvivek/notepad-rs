@@ -6,6 +6,7 @@
 //! lazily the first time a language is used.
 
 use crate::text::buffer::AppliedEdit;
+use crate::text::lite::{self, LiteSpec};
 use ropey::Rope;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -35,6 +36,8 @@ pub enum Token {
     Special,
     Punctuation,
     Link,
+    Error,
+    Warning,
 }
 
 fn token_for_capture(name: &str) -> Option<Token> {
@@ -76,6 +79,8 @@ pub struct Lang {
     pub exts: &'static [&'static str],
     pub comment: Option<&'static str>,
     grammar: Option<fn() -> (Language, Vec<&'static str>)>,
+    /// Line-based fallback highlighter when there is no grammar.
+    pub lite: Option<&'static LiteSpec>,
 }
 
 impl Lang {
@@ -85,13 +90,17 @@ impl Lang {
 }
 
 macro_rules! lang {
+    ($id:expr, $name:expr, [$($ext:expr),*], $comment:expr, lite $lite:expr) => {
+        Lang { id: $id, name: $name, exts: &[$($ext),*], comment: $comment, grammar: None, lite: Some($lite) }
+    };
     ($id:expr, $name:expr, [$($ext:expr),*], $comment:expr, $grammar:expr) => {
-        Lang { id: $id, name: $name, exts: &[$($ext),*], comment: $comment, grammar: $grammar }
+        Lang { id: $id, name: $name, exts: &[$($ext),*], comment: $comment, grammar: $grammar, lite: None }
     };
 }
 
 pub static LANGS: &[Lang] = &[
-    lang!("text", "Plain Text", ["txt", "log"], None, None),
+    lang!("text", "Plain Text", ["txt"], None, None),
+    lang!("log", "Log", ["log"], None, lite &lite::LOG),
     lang!("rust", "Rust", ["rs"], Some("//"), Some(|| (tree_sitter_rust::LANGUAGE.into(), vec![tree_sitter_rust::HIGHLIGHTS_QUERY]))),
     lang!("python", "Python", ["py", "pyw", "pyi"], Some("#"), Some(|| (tree_sitter_python::LANGUAGE.into(), vec![tree_sitter_python::HIGHLIGHTS_QUERY]))),
     lang!("javascript", "JavaScript", ["js", "mjs", "cjs", "jsx"], Some("//"), Some(|| (
@@ -129,10 +138,10 @@ pub static LANGS: &[Lang] = &[
     lang!("lua", "Lua", ["lua"], Some("--"), Some(|| (tree_sitter_lua::LANGUAGE.into(), vec![tree_sitter_lua::HIGHLIGHTS_QUERY]))),
     lang!("php", "PHP", ["php", "phtml"], Some("//"), Some(|| (tree_sitter_php::LANGUAGE_PHP.into(), vec![tree_sitter_php::HIGHLIGHTS_QUERY]))),
     lang!("ruby", "Ruby", ["rb", "rake", "gemspec"], Some("#"), Some(|| (tree_sitter_ruby::LANGUAGE.into(), vec![tree_sitter_ruby::HIGHLIGHTS_QUERY]))),
-    lang!("sql", "SQL", ["sql"], Some("--"), Some(|| (tree_sitter_sequel::LANGUAGE.into(), vec![tree_sitter_sequel::HIGHLIGHTS_QUERY]))),
-    lang!("ini", "INI", ["ini", "cfg", "conf", "inf", "reg", "editorconfig", "gitconfig"], Some(";"), None),
-    lang!("batch", "Batch", ["bat", "cmd"], Some("REM"), None),
-    lang!("powershell", "PowerShell", ["ps1", "psm1", "psd1"], Some("#"), None),
+    lang!("sql", "SQL", ["sql"], Some("--"), lite &lite::SQL),
+    lang!("ini", "INI", ["ini", "cfg", "conf", "inf", "reg", "editorconfig", "gitconfig", "properties"], Some(";"), lite &lite::INI),
+    lang!("batch", "Batch", ["bat", "cmd"], Some("REM"), lite &lite::BATCH),
+    lang!("powershell", "PowerShell", ["ps1", "psm1", "psd1"], Some("#"), lite &lite::POWERSHELL),
 ];
 
 pub fn plain() -> &'static Lang {

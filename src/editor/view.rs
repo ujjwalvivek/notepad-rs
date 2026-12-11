@@ -235,7 +235,14 @@ impl Editor {
         let first = first.saturating_sub(20);
         let last = (last + 40).min(self.buffer.len_lines() - 1);
         let rope = self.buffer.rope.clone();
-        if let Some(syntax) = self.syntax() {
+        if let (false, Some(spec)) = (self.lang.has_grammar(), self.lang.lite) {
+            for line in first..=last {
+                let spans = crate::text::lite::highlight_line(&self.buffer.line_text(line), spec);
+                if !spans.is_empty() {
+                    by_line.insert(line, spans);
+                }
+            }
+        } else if let Some(syntax) = self.syntax() {
             let start_b = rope.line_to_byte(first);
             let end_b = if last + 1 < rope.len_lines() { rope.line_to_byte(last + 1) } else { rope.len_bytes() };
             for (range, token) in syntax.highlight(&rope, start_b..end_b) {

@@ -48,7 +48,7 @@ pub struct Theme {
     pub scrollbar_thumb: Color,
     pub scrollbar_thumb_hover: Color,
     pub fold_marker: Color,
-    syntax: [Color; 16],
+    syntax: [Color; 18],
 }
 
 impl Theme {
@@ -110,6 +110,8 @@ impl Theme {
                 rgb(0x419CFF), // Special
                 rgb(0x9A9C9A), // Punctuation
                 rgb(0x419CFF), // Link
+                rgb(0xF87171), // Error
+                rgb(0xFACC15), // Warning
             ],
         }
     }
@@ -172,6 +174,8 @@ impl Theme {
                 rgb(0xC5060B), // Special
                 rgb(0x555555), // Punctuation
                 rgb(0x0000A2), // Link
+                rgb(0xDC2626), // Error
+                rgb(0xB45309), // Warning
             ],
         }
     }

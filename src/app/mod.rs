@@ -203,7 +203,23 @@ pub fn fuzzy_score(query: &str, label: &str) -> Option<i32> {
         prev_match = Some(found);
         li = found + 1;
     }
-    Some(score)
+    // Scattered single-letter hits ("tog" in "Save with Encoding") are noise:
+    // require roughly two points per typed character.
+    let typed = query.chars().filter(|c| !c.is_whitespace()).count() as i32;
+    (score >= typed * 2).then_some(score)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fuzzy_score;
+
+    #[test]
+    fn fuzzy_prefers_word_starts_and_drops_noise() {
+        assert!(fuzzy_score("tog", "Toggle Line Comment").is_some());
+        assert!(fuzzy_score("tog", "Save with Encoding: UTF-8").is_none());
+        assert!(fuzzy_score("gl", "Go to Line…").is_some());
+        assert!(fuzzy_score("tlc", "Toggle Line Comment").unwrap() > fuzzy_score("tlc", "Trim Trailing Whitespace").unwrap_or(-1));
+    }
 }
 
 impl App {
