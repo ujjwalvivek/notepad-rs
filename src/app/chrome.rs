@@ -35,15 +35,8 @@ impl App {
     pub(super) fn paint_header(&mut self, host: &Host) {
         let t = self.theme.clone();
         let w = self.size.0;
-        let content = self.content_rect();
         // Whole band drags the window; interactive bits are pushed on top.
         self.hits.push((Rect::new(0.0, 0.0, w, HEADER_H), Target::Caption));
-
-        // Hairline only once text scrolls under the header.
-        let ed = &self.docs[self.active].editor;
-        if ed.scroll.line > 0 || ed.scroll.offset > 0.0 {
-            self.gfx.fill(Rect::new(content.x, HEADER_H - 1.0, content.w, 1.0), t.border);
-        }
 
         // Breadcrumbs: focused pane bright, other pane dim.
         let (focused_r, other) = self.pane_rects();
