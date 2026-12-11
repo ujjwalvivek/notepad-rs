@@ -118,7 +118,7 @@ impl App {
             self.exec(host, cmd);
             return true;
         }
-        if self.focus == Focus::Editor && self.editor_key(host, k, mods) {
+        if self.focus == Focus::Editor && !self.docs[self.active].welcome && self.editor_key(host, k, mods) {
             self.bump_caret(host);
             self.schedule_persist(host);
             host.invalidate();
@@ -282,6 +282,7 @@ impl App {
                 self.search_incremental();
             }
             Focus::Replace => self.find.replacement.char(c),
+            Focus::Editor if self.docs[self.active].welcome => {}
             Focus::Editor => {
                 let mut buf = [0u8; 4];
                 let s = c.encode_utf8(&mut buf).to_string();
@@ -387,8 +388,21 @@ impl App {
                 }
             }
             (Target::RailPanel | Target::FindPanel, _) => {}
+            (Target::Unsplit, Button::Left) => self.close_pane(true),
+            (Target::WelcomeAction(k), Button::Left) => {
+                if let Some((_, _, cmd)) = super::welcome::ACTIONS.get(k) {
+                    self.exec(host, *cmd);
+                }
+            }
             (Target::Tab(t), Button::Left) => {
-                self.active = t;
+                // A file showing in the other pane: focus that pane rather
+                // than loading it into this one too.
+                let in_other = self.split.as_ref().map(|s| s.other == self.docs[t].id).unwrap_or(false) && t != self.active;
+                if in_other {
+                    self.focus_other_pane();
+                } else {
+                    self.active = t;
+                }
                 self.tab_drag = Some((t, y, false));
                 host.capture();
                 self.focus = Focus::Editor;

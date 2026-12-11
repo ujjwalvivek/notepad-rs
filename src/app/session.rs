@@ -56,11 +56,9 @@ impl Settings {
     pub fn load() -> Self {
         match std::fs::read_to_string(settings_path()) {
             Ok(text) => Self::parse(&text),
-            Err(_) => {
-                let s = Self::migrate_json().unwrap_or_default();
-                s.save();
-                s
-            }
+            // Not written here: a missing file marks the first run (the
+            // welcome page), and the app saves it right after.
+            Err(_) => Self::migrate_json().unwrap_or_default(),
         }
     }
 

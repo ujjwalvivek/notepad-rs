@@ -146,6 +146,12 @@ impl App {
         let band = Rect::new(content.x, self.size.1 - FOOTER_H, content.w, FOOTER_H);
         let expanded = self.hovered(band) && self.prompt.is_none();
         let doc = &self.docs[self.active];
+        if doc.welcome {
+            if let Some(msg) = self.status.clone() {
+                self.gfx.text(&msg, Font::UiSmall, Rect::new(band.x + 16.0, band.y, band.w - 32.0, band.h), t.text_muted, Align::Left);
+            }
+            return;
+        }
         let ed = &doc.editor;
         let (line, col) = ed.caret_line_col();
         let mut pos = format!("{}:{}", line + 1, col + 1);
@@ -286,51 +292,105 @@ impl App {
         self.gfx.icon(Icon::Pin, pin.inset(5.0, 5.0), pin_color, 1.0);
         self.hits.push((pin, Target::RailPin));
 
-        let other_id = self.split.as_ref().map(|s| s.other);
+        // Rows: a split of two different files is one joined row
+        // (like split tabs in Zen/Arc), ordered as the panes are.
+        enum Row {
+            One(usize),
+            Pair(usize, usize),
+        }
+        let other_idx = self.split.as_ref().and_then(|s| self.docs.iter().position(|d| d.id == s.other));
+        let pair = other_idx.filter(|oi| *oi != self.active).map(|oi| {
+            let right = self.split.as_ref().map(|s| s.focus_right).unwrap_or(true);
+            if right { (oi, self.active) } else { (self.active, oi) }
+        });
+        let mut rows = Vec::new();
+        for i in 0..self.docs.len() {
+            match pair {
+                Some((l, r)) if i == l.min(r) => rows.push(Row::Pair(l, r)),
+                Some((l, r)) if i == l.max(r) => {}
+                _ => rows.push(Row::One(i)),
+            }
+        }
+        let same_doc_split = other_idx == Some(self.active);
         let list_top = HEADER_H + 2.0;
         let footer_rows = 2.0 + self.closed.len().min(5) as f32 + 1.5;
         let list_h = (h - list_top - footer_rows * RAIL_ROW_H).max(RAIL_ROW_H * 3.0);
-        let max_scroll = (self.docs.len() as f32 * RAIL_ROW_H - list_h).max(0.0);
+        let max_scroll = (rows.len() as f32 * RAIL_ROW_H - list_h).max(0.0);
         self.rail_scroll = self.rail_scroll.clamp(0.0, max_scroll);
         self.gfx.push_clip(Rect::new(0.0, list_top, RAIL_W, list_h));
-        for i in 0..self.docs.len() {
-            let y = list_top + i as f32 * RAIL_ROW_H - self.rail_scroll;
+        for (k, row) in rows.iter().enumerate() {
+            let y = list_top + k as f32 * RAIL_ROW_H - self.rail_scroll;
             if y + RAIL_ROW_H < list_top || y > list_top + list_h {
                 continue;
             }
             let r = Rect::new(6.0, y, RAIL_W - 12.0, RAIL_ROW_H);
-            let doc = &self.docs[i];
-            let active = i == self.active;
-            let hot = self.hovered(r);
-            let dragging = self.tab_drag.map(|(k, _, moved)| moved && k == i).unwrap_or(false);
-            if active {
-                self.gfx.fill(r, t.active);
-                self.gfx.fill(Rect::new(r.x, r.y + 7.0, 2.0, r.h - 14.0), t.accent);
-            } else if hot || dragging {
-                self.gfx.fill(r, t.hover);
-            }
-            if doc.is_dirty() {
-                self.gfx.fill_round(Rect::new(r.x + 10.0, r.y + r.h / 2.0 - 3.0, 6.0, 6.0), 3.0, if active { t.text } else { t.text_muted });
-            }
-            let name = doc.title();
-            self.gfx.text(&name, Font::Ui, Rect::new(r.x + 24.0, r.y, r.w - 110.0, r.h), if active { t.text } else { t.text_muted }, Align::Left);
-            let close = Rect::new(r.right() - 26.0, r.y + 5.0, 20.0, 20.0);
-            if hot {
-                let ch = self.hovered(close);
-                if ch {
-                    self.gfx.fill(close, t.active);
+            match *row {
+                Row::Pair(l, rt) => {
+                    self.gfx.fill(r, t.active);
+                    let unsplit = Rect::new(r.right() - 26.0, r.y + 5.0, 20.0, 20.0);
+                    let half_w = (unsplit.x - r.x - 4.0) / 2.0;
+                    for (side, di) in [(0usize, l), (1, rt)] {
+                        let hr = Rect::new(r.x + side as f32 * (half_w + 1.0), r.y, half_w, r.h);
+                        let doc = &self.docs[di];
+                        let focused = di == self.active;
+                        if focused {
+                            self.gfx.fill(Rect::new(hr.x, hr.y + 7.0, 2.0, hr.h - 14.0), t.accent);
+                        } else if self.hovered(hr) {
+                            self.gfx.fill(hr, t.hover);
+                        }
+                        let mut tx = hr.x + 10.0;
+                        if doc.is_dirty() {
+                            self.gfx.fill_round(Rect::new(tx, hr.y + hr.h / 2.0 - 3.0, 6.0, 6.0), 3.0, if focused { t.text } else { t.text_muted });
+                            tx += 11.0;
+                        }
+                        self.gfx.text(&doc.title(), Font::Ui, Rect::new(tx, hr.y, hr.right() - tx - 4.0, hr.h), if focused { t.text } else { t.text_muted }, Align::Left);
+                        self.hits.push((hr, Target::Tab(di)));
+                    }
+                    // Seam between the two halves.
+                    self.gfx.fill(Rect::new(r.x + half_w, r.y + 7.0, 1.0, r.h - 14.0), t.border_strong);
+                    let hot = self.hovered(unsplit);
+                    if hot {
+                        self.gfx.fill(unsplit, t.hover);
+                    }
+                    self.gfx.icon(Icon::Split, unsplit.inset(4.0, 4.0), if hot { t.text } else { t.accent.alpha(0.85) }, 1.0);
+                    self.hits.push((unsplit, Target::Unsplit));
                 }
-                self.gfx.icon(Icon::Close, close.inset(5.0, 5.0), if ch { t.text } else { t.text_muted }, 1.0);
-            } else {
-                let dir = doc.path.as_ref().map(|p| parent_name(p)).unwrap_or_default();
-                self.gfx.text(&dir, Font::UiSmall, Rect::new(r.right() - 90.0, r.y, 82.0, r.h), t.text_dim, Align::Right);
-            }
-            if other_id == Some(doc.id) {
-                self.gfx.icon(Icon::Split, Rect::new(r.right() - 112.0, r.y + 9.0, 12.0, 12.0), t.accent.alpha(0.8), 1.0);
-            }
-            self.hits.push((r, Target::Tab(i)));
-            if hot {
-                self.hits.push((close, Target::TabClose(i)));
+                Row::One(i) => {
+                    let doc = &self.docs[i];
+                    let active = i == self.active;
+                    let hot = self.hovered(r);
+                    let dragging = self.tab_drag.map(|(k, _, moved)| moved && k == i).unwrap_or(false);
+                    if active {
+                        self.gfx.fill(r, t.active);
+                        self.gfx.fill(Rect::new(r.x, r.y + 7.0, 2.0, r.h - 14.0), t.accent);
+                    } else if hot || dragging {
+                        self.gfx.fill(r, t.hover);
+                    }
+                    if doc.is_dirty() {
+                        self.gfx.fill_round(Rect::new(r.x + 10.0, r.y + r.h / 2.0 - 3.0, 6.0, 6.0), 3.0, if active { t.text } else { t.text_muted });
+                    }
+                    let name = doc.title();
+                    self.gfx.text(&name, Font::Ui, Rect::new(r.x + 24.0, r.y, r.w - 110.0, r.h), if active { t.text } else { t.text_muted }, Align::Left);
+                    let close = Rect::new(r.right() - 26.0, r.y + 5.0, 20.0, 20.0);
+                    if hot {
+                        let ch = self.hovered(close);
+                        if ch {
+                            self.gfx.fill(close, t.active);
+                        }
+                        self.gfx.icon(Icon::Close, close.inset(5.0, 5.0), if ch { t.text } else { t.text_muted }, 1.0);
+                    } else {
+                        let dir = doc.path.as_ref().map(|p| parent_name(p)).unwrap_or_default();
+                        self.gfx.text(&dir, Font::UiSmall, Rect::new(r.right() - 90.0, r.y, 82.0, r.h), t.text_dim, Align::Right);
+                    }
+                    if active && same_doc_split {
+                        // Same file in both panes.
+                        self.gfx.icon(Icon::Split, Rect::new(r.right() - 112.0, r.y + 9.0, 12.0, 12.0), t.accent.alpha(0.8), 1.0);
+                    }
+                    self.hits.push((r, Target::Tab(i)));
+                    if hot {
+                        self.hits.push((close, Target::TabClose(i)));
+                    }
+                }
             }
         }
         self.gfx.pop_clip();

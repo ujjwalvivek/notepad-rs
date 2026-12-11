@@ -86,6 +86,9 @@ pub enum Font {
     Ui,
     UiStrong,
     UiSmall,
+    /// Welcome page wordmark / headings.
+    Display,
+    Heading,
     Mono,
 }
 
@@ -93,6 +96,8 @@ struct Formats {
     ui: IDWriteTextFormat,
     ui_strong: IDWriteTextFormat,
     ui_small: IDWriteTextFormat,
+    display: IDWriteTextFormat,
+    heading: IDWriteTextFormat,
     mono: IDWriteTextFormat,
 }
 
@@ -112,6 +117,8 @@ pub struct Gfx {
     generation: u64,
     /// Round caps/joins for hand-drawn strokes.
     round_stroke: ID2D1StrokeStyle,
+    /// Raw-BGRA bitmap drawn by `draw_bgra` (welcome page brand mark).
+    bitmap: Option<(usize, ID2D1Bitmap)>,
 }
 
 fn family_exists(collection: &IDWriteFontCollection, name: &str) -> bool {
@@ -151,6 +158,8 @@ impl Gfx {
                 ui: make(ui_family, 12.0, DWRITE_FONT_WEIGHT_NORMAL)?,
                 ui_strong: make(ui_family, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
                 ui_small: make(ui_family, 11.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+                display: make(ui_family, 34.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
+                heading: make(ui_family, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
                 mono: make(mono_family, mono_size, DWRITE_FONT_WEIGHT_NORMAL)?,
             };
             let round_stroke = d2d.CreateStrokeStyle(
@@ -179,6 +188,7 @@ impl Gfx {
                 dpi,
                 generation: 1,
                 round_stroke,
+                bitmap: None,
             };
             gfx.set_mono_size(mono_size)?;
             Ok(gfx)
@@ -271,6 +281,7 @@ impl Gfx {
             rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
             self.rt = Some(rt);
             self.brushes.borrow_mut().clear();
+            self.bitmap = None;
             self.generation += 1;
         }
         Ok(())
@@ -307,6 +318,26 @@ impl Gfx {
 
     fn rt(&self) -> &ID2D1HwndRenderTarget {
         self.rt.as_ref().expect("draw outside begin/end")
+    }
+
+    /// Draw a square premultiplied-BGRA image (bitmap cached per device).
+    pub fn draw_bgra(&mut self, bytes: &'static [u8], r: Rect) {
+        let key = bytes.as_ptr() as usize;
+        if self.bitmap.as_ref().map(|(k, _)| *k != key).unwrap_or(true) {
+            let side = (bytes.len() as f32 / 4.0).sqrt() as u32;
+            let props = D2D1_BITMAP_PROPERTIES {
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0,
+                dpiY: 96.0,
+            };
+            let bmp = unsafe { self.rt().CreateBitmap(D2D_SIZE_U { width: side, height: side }, Some(bytes.as_ptr() as *const _), side * 4, &props) };
+            self.bitmap = bmp.ok().map(|b| (key, b));
+        }
+        if let Some((_, b)) = &self.bitmap {
+            unsafe {
+                self.rt().DrawBitmap(b, Some(&r.d2d()), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+            }
+        }
     }
 
     pub fn brush(&self, color: Color) -> ID2D1SolidColorBrush {
@@ -359,6 +390,8 @@ impl Gfx {
             Font::Ui => &self.formats.ui,
             Font::UiStrong => &self.formats.ui_strong,
             Font::UiSmall => &self.formats.ui_small,
+            Font::Display => &self.formats.display,
+            Font::Heading => &self.formats.heading,
             Font::Mono => &self.formats.mono,
         }
     }

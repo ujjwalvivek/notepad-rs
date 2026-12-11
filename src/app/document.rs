@@ -21,6 +21,8 @@ pub struct Document {
     /// Recovery draft file name (stable per tab).
     pub draft: String,
     pub draft_version: u64,
+    /// The welcome / about page (not a file, not saved in the session).
+    pub welcome: bool,
 }
 
 fn mtime(path: &Path) -> Option<SystemTime> {
@@ -42,7 +44,14 @@ impl Document {
             saved_meta: (Encoding::Utf8, Eol::platform()),
             draft: format!("draft-{}-{id}.txt", std::process::id()),
             draft_version: 0,
+            welcome: false,
         }
+    }
+
+    pub fn welcome_page(id: u64) -> Self {
+        let mut d = Document::untitled(id, 0, false);
+        d.welcome = true;
+        d
     }
 
     pub fn open(id: u64, path: &Path, wrap: bool) -> std::io::Result<Self> {
@@ -63,10 +72,14 @@ impl Document {
             saved_meta: (encoding, eol),
             draft: format!("draft-{}-{id}.txt", std::process::id()),
             draft_version: 0,
+            welcome: false,
         })
     }
 
     pub fn title(&self) -> String {
+        if self.welcome {
+            return "Welcome".into();
+        }
         match &self.path {
             Some(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string()),
             None => format!("Untitled-{}", self.untitled),

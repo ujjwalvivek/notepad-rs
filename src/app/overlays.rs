@@ -98,6 +98,8 @@ pub const MENU_BAR: &[(&str, &[Option<Command>])] = &[
             Some(FocusOtherPane),
             Some(NextTab),
             Some(PrevTab),
+            None,
+            Some(About),
         ],
     ),
 ];

@@ -175,6 +175,17 @@ impl Host {
         });
     }
 
+    /// The real cursor position in client DIPs (may be outside the client).
+    pub fn cursor_client(&self) -> Option<(f32, f32)> {
+        let mut pt = POINT::default();
+        unsafe {
+            GetCursorPos(&mut pt).ok()?;
+            let _ = ScreenToClient(self.hwnd, &mut pt);
+        }
+        let s = self.scale();
+        Some((pt.x as f32 / s, pt.y as f32 / s))
+    }
+
     pub fn bring_to_front(&self) {
         let hwnd = self.hwnd;
         unsafe {

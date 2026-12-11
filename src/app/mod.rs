@@ -13,6 +13,7 @@ mod chrome;
 mod command_bar;
 mod input;
 mod overlays;
+mod welcome;
 
 use std::any::Any;
 use std::path::{Path, PathBuf};
@@ -69,6 +70,9 @@ pub enum Target {
     Crumb,
     /// Close one split pane (true = the unfocused one).
     PaneClose(bool),
+    /// The split pair's unsplit button in the rail.
+    Unsplit,
+    WelcomeAction(usize),
     CmdPill,
     RailPanel,
     RailPin,
@@ -267,6 +271,8 @@ mod tests {
 impl App {
     pub fn new(hwnd: HWND, dpi: f32, cli: &[PathBuf]) -> App {
         crate::prof("app new");
+        // First run = no settings file yet (Settings::load creates it).
+        let first_run = !session::settings_path().exists();
         let settings = Settings::load();
         let theme = if settings.dark { Theme::dark() } else { Theme::light() };
         let gfx = Gfx::new(hwnd, dpi, settings.font_size).expect("Direct2D init");
@@ -317,6 +323,12 @@ impl App {
         app.rail_pinned = app.settings.rail_pinned;
         app.apply_theme_border();
         app.restore(cli);
+        if first_run {
+            if cli.is_empty() {
+                app.open_welcome();
+            }
+            app.settings.save();
+        }
         crate::prof("session restored");
         // Compile + parse the active tab off-thread while the render target
         // is created and the chrome paints.
@@ -481,7 +493,7 @@ impl App {
         let restore = self.settings.restore_session;
         for doc in &mut self.docs {
             let dirty = doc.is_dirty();
-            if doc.path.is_none() && !dirty {
+            if doc.welcome || (doc.path.is_none() && !dirty) {
                 continue;
             }
             let draft = if dirty && restore {
@@ -510,7 +522,7 @@ impl App {
             let mut idx = 0;
             let mut count = 0;
             for (i, doc) in self.docs.iter().enumerate() {
-                if doc.path.is_none() && !doc.is_dirty() {
+                if doc.welcome || (doc.path.is_none() && !doc.is_dirty()) {
                     continue;
                 }
                 if i == self.active {
@@ -908,10 +920,15 @@ impl App {
     fn paint_other_pane(&mut self) {
         let Some((rect, divider)) = self.pane_rects().1 else { return };
         let opts = PaintOpts { focused: false, caret_on: false, show_whitespace: self.settings.show_whitespace, mouse: self.mouse };
-        self.with_other_pane(|ed, gfx, theme| {
-            ed.layout_view(gfx, rect);
-            ed.paint(gfx, theme, &opts);
-        });
+        let other_welcome = self.split.as_ref().and_then(|s| self.docs.iter().find(|d| d.id == s.other)).map(|d| d.welcome).unwrap_or(false);
+        if other_welcome {
+            self.paint_welcome(rect, false);
+        } else {
+            self.with_other_pane(|ed, gfx, theme| {
+                ed.layout_view(gfx, rect);
+                ed.paint(gfx, theme, &opts);
+            });
+        }
         let line_x = if self.split.as_ref().map(|s| s.focus_right).unwrap_or(false) { rect.right() } else { rect.x - 1.0 };
         self.gfx.fill(Rect::new(line_x, rect.y, 1.0, rect.h), self.theme.border);
         self.hits.push((rect, Target::OtherPane));
@@ -948,6 +965,19 @@ impl App {
         use Command::*;
         self.menu = None;
         let i = self.active;
+        // The welcome page is not text: editing / saving commands do nothing.
+        if self.docs[i].welcome
+            && matches!(
+                cmd,
+                Save | SaveAs | Undo | Redo | Cut | Paste | Find | Replace | FindNext | FindPrev | GotoLine | ToggleComment
+                    | DuplicateLine | DeleteLine | MoveLineUp | MoveLineDown | Indent | Outdent | UpperCase | LowerCase
+                    | TrimTrailing | SelectLine | SelectNextOccurrence | SelectAllOccurrences | AddCaretAbove | AddCaretBelow
+                    | ToggleWrap | Fold | Unfold | FoldAll | UnfoldAll | ToggleBookmark | SetLanguage(_) | SetEol(_)
+                    | SetEncoding(_) | SetIndent(..)
+            )
+        {
+            return;
+        }
         let mut reveal = false;
         match cmd {
             NewTab => self.new_tab(),
@@ -1231,6 +1261,7 @@ impl App {
                 ed.tab_size = size;
                 ed.view.invalidate();
             }
+            About => self.open_welcome(),
             ReopenWithEncoding(enc) => {
                 if self.doc().is_dirty() {
                     self.set_status("Save or undo your changes before reopening with another encoding".into());
@@ -1334,7 +1365,10 @@ impl App {
             Event::MouseUp { .. } => self.on_mouse_up(host),
             Event::MouseMove { x, y, .. } => self.on_mouse_move(host, x, y),
             Event::MouseLeave => {
-                if !self.selecting {
+                // Leaving through the left edge (into the resize border) keeps
+                // the position: the rail reveal is still pending there.
+                let via_left = self.mouse.map(|(x, _)| x <= RAIL_EDGE).unwrap_or(false);
+                if !self.selecting && !via_left {
                     self.mouse = None;
                     self.hover = None;
                     host.invalidate();
@@ -1386,7 +1420,10 @@ impl App {
             }
             Event::Timer(TIMER_RAIL_DWELL) => {
                 host.kill_timer(TIMER_RAIL_DWELL);
-                let at_edge = self.mouse.map(|(x, _)| x <= RAIL_EDGE).unwrap_or(false);
+                // Either the last event or the real cursor (leaving the client
+                // into the resize border races with WM_MOUSELEAVE).
+                let real = host.cursor_client().map(|(x, y)| x <= RAIL_EDGE && x > -RAIL_EDGE && y > 0.0 && y < self.size.1).unwrap_or(false);
+                let at_edge = real || self.mouse.map(|(x, _)| x <= RAIL_EDGE).unwrap_or(false);
                 if self.rail_dwell && at_edge && !self.rail_pinned {
                     self.rail_open = true;
                     host.invalidate();
@@ -1450,11 +1487,15 @@ impl App {
             show_whitespace: self.settings.show_whitespace,
             mouse: self.mouse,
         };
-        self.docs[i].editor.paint(&self.gfx, &self.theme, &opts);
+        if self.docs[i].welcome {
+            self.paint_welcome(er, true);
+        } else {
+            self.docs[i].editor.paint(&self.gfx, &self.theme, &opts);
+            self.hits.push((er, Target::Editor));
+        }
         if !self.first_frame {
             crate::prof("first frame: editor painted");
         }
-        self.hits.push((er, Target::Editor));
         self.paint_other_pane();
 
         // Canvas bands (drawn after the text so they cover overscroll).

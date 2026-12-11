@@ -76,6 +76,7 @@ pub enum Command {
     SetEncoding(Encoding),
     SetIndent(bool, usize),
     ReopenWithEncoding(Encoding),
+    About,
 }
 
 pub struct CommandInfo {
@@ -162,6 +163,7 @@ pub static COMMANDS: &[CommandInfo] = cmds! {
     SetIndent(false, 2), "Indent Using Spaces: 2", [];
     SetIndent(false, 4), "Indent Using Spaces: 4", [];
     SetIndent(true, 4), "Indent Using Tabs", [];
+    About, "Welcome / About notepad-rs", [];
 };
 
 pub fn info(cmd: Command) -> Option<&'static CommandInfo> {
