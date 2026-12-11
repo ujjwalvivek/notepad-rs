@@ -205,6 +205,15 @@ impl TextInput {
     pub fn paint(&mut self, gfx: &Gfx, theme: &Theme, r: Rect, focused: bool, caret_on: bool) {
         gfx.fill(r, theme.input_bg);
         gfx.outline(r, if focused { theme.accent } else { theme.border_strong });
+        self.paint_text(gfx, theme, r, focused, caret_on);
+    }
+
+    /// Borderless variant (the command bar's input).
+    pub fn paint_plain(&mut self, gfx: &Gfx, theme: &Theme, r: Rect, focused: bool, caret_on: bool) {
+        self.paint_text(gfx, theme, r, focused, caret_on);
+    }
+
+    fn paint_text(&mut self, gfx: &Gfx, theme: &Theme, r: Rect, focused: bool, caret_on: bool) {
         let inner = r.inset(8.0, 0.0);
         if self.chars.is_empty() {
             gfx.text(self.placeholder, Font::Ui, inner, theme.text_dim, Align::Left);

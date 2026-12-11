@@ -1,8 +1,8 @@
 //! Menus, find bar, command palette, go-to-line and the modal prompt.
 
 use super::commands::{self, Command, Command::*};
-use super::{App, Focus, Menu, MenuEntry, MenuKind, StatusItem, Target, TITLE_H};
-use crate::gfx::{icons, Align, Font, Rect};
+use super::{App, Focus, Menu, MenuEntry, MenuKind, StatusItem, Target, HEADER_H};
+use crate::gfx::{Align, Font, Icon, Rect};
 use crate::text::encoding::{Encoding, Eol};
 use crate::text::syntax;
 
@@ -73,7 +73,9 @@ pub const MENU_BAR: &[(&str, &[Option<Command>])] = &[
     (
         "View",
         &[
+            Some(QuickOpen),
             Some(CommandPalette),
+            Some(ToggleRail),
             None,
             Some(ToggleWrap),
             Some(ToggleWhitespace),
@@ -96,8 +98,6 @@ pub const MENU_BAR: &[(&str, &[Option<Command>])] = &[
             Some(FocusOtherPane),
             Some(NextTab),
             Some(PrevTab),
-            None,
-            Some(About),
         ],
     ),
 ];
@@ -133,8 +133,8 @@ impl App {
             .hits
             .iter()
             .find(|(_, t)| *t == Target::MenuBar(b))
-            .map(|(r, _)| (r.x, TITLE_H - 2.0))
-            .unwrap_or((34.0, TITLE_H));
+            .map(|(r, _)| (r.x, r.bottom() + 4.0))
+            .unwrap_or((12.0, HEADER_H));
         self.menu = Some(Menu { kind: MenuKind::Bar(b), items, anchor, upward: false, hover: None });
     }
 
@@ -209,31 +209,47 @@ impl App {
         self.menu = Some(Menu { kind, items, anchor, upward, hover: None });
     }
 
-    fn button(&mut self, r: Rect, label: &str, font: Font, active: bool, target: Target) {
+    /// Small square button with either a text label or a hand-drawn icon.
+    fn button(&mut self, r: Rect, label: &str, icon: Option<Icon>, active: bool, target: Target) {
         let t = &self.theme;
         let hovered = self.mouse.map(|(x, y)| r.contains(x, y)).unwrap_or(false);
         if active {
-            self.gfx.fill(r, t.accent.alpha(0.22));
+            self.gfx.fill(r, t.accent.alpha(0.20));
         } else if hovered {
             self.gfx.fill(r, t.hover);
         }
         let color = if active { t.accent } else if hovered { t.text } else { t.text_muted };
-        self.gfx.text(label, font, r, color, Align::Center);
+        match icon {
+            Some(icon) => {
+                let s = 13.0;
+                self.gfx.icon(icon, Rect::new(r.x + (r.w - s) / 2.0, r.y + (r.h - s) / 2.0, s, s), color, 1.0);
+            }
+            None => self.gfx.text(label, Font::UiStrong, r, color, Align::Center),
+        }
         self.hits.push((r, target));
     }
 
-    pub(super) fn paint_find_bar(&mut self, r: Rect) {
-        let t = self.theme.clone();
-        self.gfx.fill(r, t.editor_bg);
-        self.gfx.fill(Rect::new(r.x, r.bottom() - 1.0, r.w, 1.0), t.border);
-        let row_h = 26.0;
-        let y = r.y + 6.0;
-        let chevron = if self.find.replace { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT };
-        self.button(Rect::new(8.0, y, 24.0, row_h), chevron, Font::IconSmall, false, Target::ReplaceExpand);
+    /// Where the floating find panel sits (top-right of the focused pane).
+    pub(super) fn find_rect(&self) -> Rect {
+        let pane = self.editor_rect();
+        let w = (pane.w - 40.0).min(480.0).max(200.0);
+        let h = if self.find.replace { 74.0 } else { 42.0 };
+        Rect::new((pane.right() - w - 22.0).max(pane.x + 8.0), HEADER_H + 4.0, w, h)
+    }
 
-        let right_w = 3.0 * 30.0 + 100.0 + 3.0 * 30.0 + 12.0;
-        let input_w = (r.w - 40.0 - right_w).clamp(120.0, 380.0);
-        let input = Rect::new(38.0, y, input_w, row_h);
+    pub(super) fn paint_find_panel(&mut self) {
+        let t = self.theme.clone();
+        let r = self.find_rect();
+        self.panel(r);
+        self.hits.push((r, Target::FindPanel));
+        let row_h = 26.0;
+        let y = r.y + 8.0;
+        let chevron = if self.find.replace { Icon::ChevronDown } else { Icon::ChevronRight };
+        self.button(Rect::new(r.x + 6.0, y, 22.0, row_h), "", Some(chevron), false, Target::ReplaceExpand);
+
+        let right_w = 3.0 * 26.0 + 74.0 + 3.0 * 26.0 + 6.0;
+        let input_w = (r.w - 34.0 - right_w).max(90.0);
+        let input = Rect::new(r.x + 32.0, y, input_w, row_h);
         let focused = self.focus == Focus::Find && self.focused;
         let caret = self.caret_on;
         self.find.query.paint(&self.gfx, &t, input, focused, caret);
@@ -242,51 +258,47 @@ impl App {
         let mut x = input.right() + 4.0;
         let opts = self.find.opts.clone();
         for (k, (label, on)) in [("Aa", opts.case_sensitive), ("W", opts.whole_word), (".*", opts.regex)].into_iter().enumerate() {
-            self.button(Rect::new(x, y, 28.0, row_h), label, Font::UiStrong, on, Target::FindToggle(k as u8));
-            x += 30.0;
+            self.button(Rect::new(x, y, 24.0, row_h), label, None, on, Target::FindToggle(k as u8));
+            x += 26.0;
         }
-        // Match count.
         let ed = &self.docs[self.active].editor;
         let (count_text, error) = if let Some(e) = &ed.search.error {
             (e.clone(), true)
         } else if self.find.query.is_empty() {
             (String::new(), false)
         } else if ed.search.matches.is_empty() {
-            ("No results".to_string(), true)
+            ("no results".to_string(), true)
         } else {
             let n = ed.search.matches.len();
             let total = if ed.search.capped { format!("{n}+") } else { n.to_string() };
             match ed.current_match() {
-                Some(i) => (format!("{} of {total}", i + 1), false),
+                Some(i) => (format!("{} / {total}", i + 1), false),
                 None => (format!("{total} found"), false),
             }
         };
-        let count_r = Rect::new(x + 6.0, y, 100.0, row_h);
-        self.gfx.text(&count_text, Font::UiSmall, count_r, if error { t.danger } else { t.text_muted }, Align::Left);
-        x += 106.0;
-        self.button(Rect::new(x, y, 28.0, row_h), icons::ARROW_UP, Font::IconSmall, false, Target::FindPrev);
-        x += 30.0;
-        self.button(Rect::new(x, y, 28.0, row_h), icons::ARROW_DOWN, Font::IconSmall, false, Target::FindNext);
-        self.button(Rect::new(r.right() - 36.0, y, 28.0, row_h), icons::CLOSE, Font::IconSmall, false, Target::FindClose);
+        self.gfx.text(&count_text, Font::UiSmall, Rect::new(x + 4.0, y, 70.0, row_h), if error { t.danger } else { t.text_muted }, Align::Left);
+        x += 74.0;
+        self.button(Rect::new(x, y, 24.0, row_h), "", Some(Icon::ArrowUp), false, Target::FindPrev);
+        x += 26.0;
+        self.button(Rect::new(x, y, 24.0, row_h), "", Some(Icon::ArrowDown), false, Target::FindNext);
+        x += 26.0;
+        self.button(Rect::new(x, y, 24.0, row_h), "", Some(Icon::Close), false, Target::FindClose);
 
         if self.find.replace {
-            let y2 = y + row_h + 4.0;
-            let rin = Rect::new(38.0, y2, input_w, row_h);
-            let focused = self.focus == super::Focus::Replace && self.focused;
+            let y2 = y + row_h + 6.0;
+            let rin = Rect::new(r.x + 32.0, y2, input_w, row_h);
+            let focused = self.focus == Focus::Replace && self.focused;
             self.find.replacement.paint(&self.gfx, &t, rin, focused, caret);
             self.hits.push((rin, Target::ReplaceInput));
             let mut bx = rin.right() + 4.0;
-            for (label, target) in [("Replace", Target::ReplaceOne), ("Replace All", Target::ReplaceAll)] {
-                let w = self.gfx.measure(label, Font::Ui) + 20.0;
-                let br = Rect::new(bx, y2, w, row_h);
-                self.gfx.outline(br, t.border_strong);
-                self.button(br, label, Font::Ui, false, target);
-                bx += w + 4.0;
-            }
+            self.button(Rect::new(bx, y2, 24.0, row_h), "", Some(Icon::Replace), false, Target::ReplaceOne);
+            bx += 26.0;
+            let w = self.gfx.measure("All", Font::UiStrong) + 16.0;
+            self.button(Rect::new(bx, y2, w, row_h), "All", None, false, Target::ReplaceAll);
         }
     }
 
-    fn panel(&mut self, r: Rect) {
+    pub(super) fn panel(&mut self, r: Rect) {
         let t = &self.theme;
         self.gfx.fill(Rect::new(r.x + 2.0, r.y + 3.0, r.w, r.h), t.shadow);
         self.gfx.fill(Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0), t.shadow.alpha(0.12));
@@ -295,14 +307,12 @@ impl App {
     }
 
     pub(super) fn paint_overlays(&mut self) {
+        self.paint_alt_menu();
         if self.menu.is_some() {
             self.paint_menu();
         }
-        if self.palette.is_some() {
-            self.paint_palette();
-        }
-        if self.goto.is_some() {
-            self.paint_goto();
+        if self.bar.is_some() {
+            self.paint_bar();
         }
         if self.prompt.is_some() {
             self.paint_prompt();
@@ -322,11 +332,11 @@ impl App {
         let width = (28.0 + label_w + 32.0 + hint_w + 16.0).max(180.0);
         let n_items = items.iter().filter(|e| e.cmd.is_some()).count() as f32;
         let n_seps = items.len() as f32 - n_items;
-        let avail = if upward { ay - TITLE_H - 8.0 } else { h - ay - 8.0 };
+        let avail = if upward { ay - HEADER_H - 8.0 } else { h - ay - 8.0 };
         let item_h = ((avail - 8.0 - n_seps * MENU_SEP_H) / n_items).clamp(20.0, MENU_ITEM_H);
         let height = n_items * item_h + n_seps * MENU_SEP_H + 8.0;
         let x = ax.min(w - width - 4.0).max(4.0);
-        let y = if upward { (ay - height - 2.0).max(TITLE_H) } else { ay };
+        let y = if upward { (ay - height - 2.0).max(HEADER_H) } else { ay };
         let panel = Rect::new(x, y, width, height);
         self.panel(panel);
         self.hits.push((panel, Target::MenuPanel));
@@ -342,80 +352,13 @@ impl App {
                 self.gfx.fill(r, t.active);
             }
             if e.checked {
-                self.gfx.text(icons::CHECK, Font::IconSmall, Rect::new(r.x, r.y, 24.0, r.h), t.accent, Align::Center);
+                self.gfx.icon(Icon::Check, Rect::new(r.x + 6.0, r.y + (r.h - 12.0) / 2.0, 12.0, 12.0), t.accent, 1.1);
             }
             self.gfx.text(&e.label, Font::Ui, Rect::new(r.x + 24.0, r.y, label_w + 8.0, r.h), t.text, Align::Left);
             self.gfx.text(&e.hint, Font::UiSmall, Rect::new(r.right() - hint_w - 10.0, r.y, hint_w + 4.0, r.h), t.text_dim, Align::Right);
             self.hits.push((r, Target::MenuItem(i)));
             iy += item_h;
         }
-    }
-
-    fn paint_palette(&mut self) {
-        let t = self.theme.clone();
-        let (w, _) = self.size;
-        let pw = (w - 40.0).min(580.0);
-        let x = ((w - pw) / 2.0).round();
-        let y = TITLE_H + 10.0;
-        let rows = 12usize;
-        let row_h = 28.0;
-        let p = self.palette.as_mut().unwrap();
-        let n = p.items.len();
-        if p.selected < p.scroll {
-            p.scroll = p.selected;
-        } else if p.selected >= p.scroll + rows {
-            p.scroll = p.selected + 1 - rows;
-        }
-        let shown = n.min(rows).max(1);
-        let height = 48.0 + shown as f32 * row_h + 6.0;
-        let panel = Rect::new(x, y, pw, height);
-        self.panel(panel);
-        self.hits.push((panel, Target::PalettePanel));
-        let input = Rect::new(x + 8.0, y + 8.0, pw - 16.0, 32.0);
-        let caret = self.caret_on;
-        let focused = self.focused;
-        let p = self.palette.as_mut().unwrap();
-        p.input.paint(&self.gfx, &t, input, focused, caret);
-        self.hits.push((input, Target::PaletteInput));
-        let p = self.palette.as_ref().unwrap();
-        let (scroll, selected, items) = (p.scroll, p.selected, p.items.clone());
-        if items.is_empty() {
-            self.gfx.text("No matching commands", Font::Ui, Rect::new(x + 16.0, y + 48.0, pw - 32.0, row_h), t.text_dim, Align::Left);
-            return;
-        }
-        for (k, idx) in items.iter().enumerate().skip(scroll).take(rows) {
-            let ry = y + 48.0 + (k - scroll) as f32 * row_h;
-            let r = Rect::new(x + 4.0, ry, pw - 8.0, row_h);
-            if k == selected {
-                self.gfx.fill(r, t.active);
-            }
-            let info = &commands::COMMANDS[*idx];
-            self.gfx.text(info.label, Font::Ui, Rect::new(r.x + 12.0, r.y, r.w - 140.0, r.h), t.text, Align::Left);
-            let hint = commands::key_hint(info.cmd);
-            self.gfx.text(&hint, Font::UiSmall, Rect::new(r.right() - 140.0, r.y, 128.0, r.h), t.text_dim, Align::Right);
-            self.hits.push((r, Target::PaletteItem(*idx)));
-        }
-    }
-
-    fn paint_goto(&mut self) {
-        let t = self.theme.clone();
-        let (w, _) = self.size;
-        let pw = (w - 40.0).min(420.0);
-        let x = ((w - pw) / 2.0).round();
-        let y = TITLE_H + 10.0;
-        let panel = Rect::new(x, y, pw, 74.0);
-        self.panel(panel);
-        self.hits.push((panel, Target::PalettePanel));
-        let input = Rect::new(x + 8.0, y + 8.0, pw - 16.0, 32.0);
-        let (caret, focused) = (self.caret_on, self.focused);
-        if let Some(g) = &mut self.goto {
-            g.paint(&self.gfx, &t, input, focused, caret);
-        }
-        self.hits.push((input, Target::GotoInput));
-        let ed = &self.docs[self.active].editor;
-        let (line, col) = ed.caret_line_col();
-        let hint = format!("Current line {} of {}, column {}", line + 1, ed.buffer.len_lines(), col + 1);
-        self.gfx.text(&hint, Font::UiSmall, Rect::new(x + 12.0, y + 44.0, pw - 24.0, 24.0), t.text_dim, Align::Left);
     }
 
     fn paint_prompt(&mut self) {

@@ -7,6 +7,9 @@
 //! GPU device is lost; `generation()` tells caches holding text layouts
 //! with brush effects to flush.
 
+mod sketch;
+pub use sketch::Icon;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -83,31 +86,13 @@ pub enum Font {
     Ui,
     UiStrong,
     UiSmall,
-    Icon,
-    IconSmall,
     Mono,
-}
-
-pub mod icons {
-    //! Segoe Fluent Icons / MDL2 Assets code points.
-    pub const MINIMIZE: &str = "\u{E921}";
-    pub const MAXIMIZE: &str = "\u{E922}";
-    pub const RESTORE: &str = "\u{E923}";
-    pub const CLOSE: &str = "\u{E8BB}";
-    pub const ADD: &str = "\u{E710}";
-    pub const CHEVRON_DOWN: &str = "\u{E70D}";
-    pub const CHEVRON_RIGHT: &str = "\u{E76C}";
-    pub const ARROW_UP: &str = "\u{E74A}";
-    pub const ARROW_DOWN: &str = "\u{E74B}";
-    pub const CHECK: &str = "\u{E73E}";
 }
 
 struct Formats {
     ui: IDWriteTextFormat,
     ui_strong: IDWriteTextFormat,
     ui_small: IDWriteTextFormat,
-    icon: IDWriteTextFormat,
-    icon_small: IDWriteTextFormat,
     mono: IDWriteTextFormat,
 }
 
@@ -125,8 +110,8 @@ pub struct Gfx {
     pub line_h: f32,
     dpi: f32,
     generation: u64,
-    icon_bgra: &'static [u8],
-    icon: Option<ID2D1Bitmap>,
+    /// Round caps/joins for hand-drawn strokes.
+    round_stroke: ID2D1StrokeStyle,
 }
 
 fn family_exists(collection: &IDWriteFontCollection, name: &str) -> bool {
@@ -140,7 +125,7 @@ fn pick(collection: &IDWriteFontCollection, candidates: &[&'static str]) -> &'st
 }
 
 impl Gfx {
-    pub fn new(hwnd: HWND, dpi: f32, mono_size: f32, icon_bgra: &'static [u8]) -> windows::core::Result<Self> {
+    pub fn new(hwnd: HWND, dpi: f32, mono_size: f32) -> windows::core::Result<Self> {
         unsafe {
             let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
@@ -148,7 +133,6 @@ impl Gfx {
             dw.GetSystemFontCollection(&mut collection, false)?;
             let collection = collection.unwrap();
             let ui_family = pick(&collection, &["Segoe UI Variable Text", "Segoe UI"]);
-            let icon_family = pick(&collection, &["Segoe Fluent Icons", "Segoe MDL2 Assets"]);
             let mono_family = pick(&collection, &["Cascadia Mono", "Consolas"]);
             let make = |family: &str, size: f32, weight: DWRITE_FONT_WEIGHT| -> windows::core::Result<IDWriteTextFormat> {
                 let f = dw.CreateTextFormat(
@@ -167,10 +151,20 @@ impl Gfx {
                 ui: make(ui_family, 12.0, DWRITE_FONT_WEIGHT_NORMAL)?,
                 ui_strong: make(ui_family, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
                 ui_small: make(ui_family, 11.0, DWRITE_FONT_WEIGHT_NORMAL)?,
-                icon: make(icon_family, 10.0, DWRITE_FONT_WEIGHT_NORMAL)?,
-                icon_small: make(icon_family, 8.0, DWRITE_FONT_WEIGHT_NORMAL)?,
                 mono: make(mono_family, mono_size, DWRITE_FONT_WEIGHT_NORMAL)?,
             };
+            let round_stroke = d2d.CreateStrokeStyle(
+                &D2D1_STROKE_STYLE_PROPERTIES {
+                    startCap: D2D1_CAP_STYLE_ROUND,
+                    endCap: D2D1_CAP_STYLE_ROUND,
+                    dashCap: D2D1_CAP_STYLE_ROUND,
+                    lineJoin: D2D1_LINE_JOIN_ROUND,
+                    miterLimit: 1.0,
+                    dashStyle: D2D1_DASH_STYLE_SOLID,
+                    dashOffset: 0.0,
+                },
+                None,
+            )?;
             let mut gfx = Self {
                 d2d,
                 dw,
@@ -184,8 +178,7 @@ impl Gfx {
                 line_h: 20.0,
                 dpi,
                 generation: 1,
-                icon_bgra,
-                icon: None,
+                round_stroke,
             };
             gfx.set_mono_size(mono_size)?;
             Ok(gfx)
@@ -277,7 +270,6 @@ impl Gfx {
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
             self.rt = Some(rt);
-            self.icon = None;
             self.brushes.borrow_mut().clear();
             self.generation += 1;
         }
@@ -305,8 +297,7 @@ impl Gfx {
         if let Err(e) = result {
             if e.code() == D2DERR_RECREATE_TARGET {
                 self.rt = None;
-                self.icon = None;
-                self.brushes.borrow_mut().clear();
+                    self.brushes.borrow_mut().clear();
                 self.generation += 1;
                 return false;
             }
@@ -368,8 +359,6 @@ impl Gfx {
             Font::Ui => &self.formats.ui,
             Font::UiStrong => &self.formats.ui_strong,
             Font::UiSmall => &self.formats.ui_small,
-            Font::Icon => &self.formats.icon,
-            Font::IconSmall => &self.formats.icon_small,
             Font::Mono => &self.formats.mono,
         }
     }
@@ -436,36 +425,6 @@ impl Gfx {
             let _ = layout.SetDrawingEffect(&brush.cast::<windows::core::IUnknown>().unwrap(), DWRITE_TEXT_RANGE { startPosition: start, length: len });
         }
     }
-
-    /// The brand icon (bitmap created once per device).
-    pub fn draw_icon(&mut self, r: Rect) {
-        if self.icon.is_none() {
-            self.icon = self.decode_icon().ok();
-        }
-        if let Some(bitmap) = &self.icon {
-            unsafe {
-                self.rt().DrawBitmap(bitmap, Some(&r.d2d()), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
-            }
-        }
-    }
-
-    /// The icon is embedded as raw premultiplied BGRA (no WIC/COM at startup).
-    fn decode_icon(&self) -> windows::core::Result<ID2D1Bitmap> {
-        let side = (self.icon_bgra.len() as f32 / 4.0).sqrt() as u32;
-        let props = D2D1_BITMAP_PROPERTIES {
-            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-            dpiX: 96.0,
-            dpiY: 96.0,
-        };
-        unsafe {
-            self.rt().CreateBitmap(
-                D2D_SIZE_U { width: side, height: side },
-                Some(self.icon_bgra.as_ptr() as *const _),
-                side * 4,
-                &props,
-            )
-        }
-    }
 }
 
 /// Load the UI and editor fonts on a background thread while the window
@@ -473,7 +432,7 @@ impl Gfx {
 pub fn prewarm_fonts() {
     std::thread::spawn(|| unsafe {
         let Ok(dw) = DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED) else { return };
-        for family in ["Segoe UI Variable Text", "Cascadia Mono", "Segoe Fluent Icons"] {
+        for family in ["Segoe UI Variable Text", "Cascadia Mono"] {
             if let Ok(f) = dw.CreateTextFormat(
                 &HSTRING::from(family),
                 None,
@@ -483,7 +442,7 @@ pub fn prewarm_fonts() {
                 13.0,
                 w!("en-us"),
             ) {
-                let text: Vec<u16> = "Ag0 File {}()\u{E8BB}".encode_utf16().collect();
+                let text: Vec<u16> = "Ag0 File {}()".encode_utf16().collect();
                 if let Ok(layout) = dw.CreateTextLayout(&text, &f, 500.0, 50.0) {
                     let mut m = DWRITE_TEXT_METRICS::default();
                     let _ = layout.GetMetrics(&mut m);

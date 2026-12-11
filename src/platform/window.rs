@@ -70,6 +70,8 @@ pub enum Event {
     CloseRequested,
     /// Windows is shutting down / logging off: persist everything now.
     SessionEnding,
+    /// Alt pressed and released alone (show the menu strip).
+    AltTap,
 }
 
 /// What the app says is under a point, for non-client hit testing.
@@ -107,6 +109,7 @@ pub struct Host {
     pub nc_hover: Option<Hit>,
     pub nc_pressed: Option<Hit>,
     high_surrogate: Option<u16>,
+    alt_alone: bool,
     last_click: Option<(Instant, i32, i32, Button, u32)>,
     tracking_leave: bool,
 }
@@ -320,6 +323,7 @@ pub fn install(handler: Box<dyn Handler>, hwnd: HWND) {
         nc_hover: None,
         nc_pressed: None,
         high_surrogate: None,
+        alt_alone: false,
         last_click: None,
         tracking_leave: false,
     };
@@ -402,6 +406,8 @@ fn mouse_event(hwnd: HWND, msg: u32, lparam: LPARAM) -> Option<Event> {
                 Event::MouseMove { x, y, mods }
             }
             WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+                // Alt+drag (column select) is not an Alt tap.
+                host.alt_alone = false;
                 let now = Instant::now();
                 let dbl_ms = unsafe { GetDoubleClickTime() } as u128;
                 let (cx, cy) = unsafe { (GetSystemMetrics(SM_CXDOUBLECLK), GetSystemMetrics(SM_CYDOUBLECLK)) };
@@ -512,7 +518,17 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                     let _ = TrackMouseEvent(&mut tme);
                     host.tracking_leave = false;
                 }
-                h.event(host, Event::MouseLeave);
+                // The left resize border is still "the left edge" to the app
+                // (the hidden rail reveals there): forward it as a move.
+                if matches!(wparam.0 as u32, HTLEFT | HTTOPLEFT | HTBOTTOMLEFT) {
+                    let (sx, sy) = lparam_xy(lparam);
+                    let mut pt = POINT { x: sx, y: sy };
+                    let _ = ScreenToClient(hwnd, &mut pt);
+                    let s = host.scale();
+                    h.event(host, Event::MouseMove { x: (pt.x as f32 / s).max(0.0), y: pt.y as f32 / s, mods: Mods::now() });
+                } else {
+                    h.event(host, Event::MouseLeave);
+                }
             });
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
@@ -645,12 +661,26 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let vk = wparam.0 as u16;
+            let repeat = lparam.0 & (1 << 30) != 0;
+            if !repeat {
+                dispatch(|_, host| host.alt_alone = vk == VK_MENU.0);
+            }
+            if vk == VK_MENU.0 {
+                return LRESULT(0);
+            }
             let handled = handle(hwnd, Event::Key { vk, mods: Mods::now() });
             if handled {
                 LRESULT(0)
             } else {
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
+        }
+        WM_SYSKEYUP | WM_KEYUP if wparam.0 as u16 == VK_MENU.0 => {
+            let alone = dispatch(|_, host| std::mem::replace(&mut host.alt_alone, false)).unwrap_or(false);
+            if alone {
+                handle(hwnd, Event::AltTap);
+            }
+            LRESULT(0)
         }
         WM_SYSCHAR => {
             // Alt+<key> combos: swallow (no beep) except Alt+Space (system menu).

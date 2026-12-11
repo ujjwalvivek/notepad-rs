@@ -9,7 +9,7 @@ use std::ops::Range;
 use windows::Win32::Graphics::DirectWrite::{IDWriteTextLayout, DWRITE_HIT_TEST_METRICS, DWRITE_LINE_METRICS, DWRITE_TEXT_METRICS};
 
 use super::{char_class, CharClass, Editor};
-use crate::gfx::{icons, Align, Color, Font, Gfx, Rect};
+use crate::gfx::{Align, Color, Font, Gfx, Icon, Rect};
 use crate::text::buffer::Selection;
 use crate::text::syntax::Token;
 use crate::ui::theme::Theme;
@@ -856,9 +856,9 @@ impl Editor {
             }
             let fold_rect = Rect::new(rect.x + self.view.gutter_w - 20.0, r.y, 16.0, line_h);
             if self.fold_at_line(r.line).is_some() {
-                gfx.text(icons::CHEVRON_RIGHT, Font::IconSmall, fold_rect, theme.text, Align::Center);
+                gfx.icon(Icon::ChevronRight, fold_rect.inset(3.0, (fold_rect.h - 10.0) / 2.0), theme.text, 1.0);
             } else if hover_gutter && self.is_foldable(r.line) {
-                gfx.text(icons::CHEVRON_DOWN, Font::IconSmall, fold_rect, theme.fold_marker, Align::Center);
+                gfx.icon(Icon::ChevronDown, fold_rect.inset(3.0, (fold_rect.h - 10.0) / 2.0), theme.fold_marker, 1.0);
             }
         }
 

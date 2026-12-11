@@ -48,6 +48,9 @@ pub enum Command {
     AddCaretBelow,
     // View
     CommandPalette,
+    QuickOpen,
+    ToggleRail,
+    ShowMenu,
     ToggleWrap,
     ToggleWhitespace,
     ZoomIn,
@@ -73,7 +76,6 @@ pub enum Command {
     SetEncoding(Encoding),
     SetIndent(bool, usize),
     ReopenWithEncoding(Encoding),
-    About,
 }
 
 pub struct CommandInfo {
@@ -127,7 +129,10 @@ pub static COMMANDS: &[CommandInfo] = cmds! {
     SelectAllOccurrences, "Select All Occurrences", ["ctrl+shift+l"];
     AddCaretAbove, "Add Cursor Above", ["ctrl+alt+up"];
     AddCaretBelow, "Add Cursor Below", ["ctrl+alt+down"];
+    QuickOpen, "Go to File…", ["ctrl+k", "ctrl+p"];
     CommandPalette, "Command Palette…", ["ctrl+shift+p", "f1"];
+    ToggleRail, "Pin File Rail", ["ctrl+b"];
+    ShowMenu, "Show Menu", ["f10"];
     ToggleWrap, "Word Wrap", ["alt+z"];
     ToggleWhitespace, "Show Whitespace", [];
     ZoomIn, "Zoom In", ["ctrl+=", "ctrl+shift+=", "ctrl+add"];
@@ -157,7 +162,6 @@ pub static COMMANDS: &[CommandInfo] = cmds! {
     SetIndent(false, 2), "Indent Using Spaces: 2", [];
     SetIndent(false, 4), "Indent Using Spaces: 4", [];
     SetIndent(true, 4), "Indent Using Tabs", [];
-    About, "About notepad-rs", [];
 };
 
 pub fn info(cmd: Command) -> Option<&'static CommandInfo> {

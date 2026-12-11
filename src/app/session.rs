@@ -34,11 +34,13 @@ pub struct Settings {
     pub wrap: bool,
     pub show_whitespace: bool,
     pub restore_session: bool,
+    /// Keep the open-files rail docked instead of auto-hiding.
+    pub rail_pinned: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { font_size: 13.0, dark: true, wrap: true, show_whitespace: false, restore_session: true }
+        Self { font_size: 13.0, dark: true, wrap: true, show_whitespace: false, restore_session: true, rail_pinned: false }
     }
 }
 
@@ -78,6 +80,7 @@ impl Settings {
                 "word_wrap" => s.wrap = parse_bool(v).unwrap_or(s.wrap),
                 "show_whitespace" => s.show_whitespace = parse_bool(v).unwrap_or(s.show_whitespace),
                 "restore_session" => s.restore_session = parse_bool(v).unwrap_or(s.restore_session),
+                "rail" => s.rail_pinned = v == "pinned",
                 _ => {}
             }
         }
@@ -86,7 +89,7 @@ impl Settings {
 
     pub fn to_text(&self) -> String {
         format!(
-            "# notepad-rs settings. Edit and save (Ctrl+S): changes apply immediately.\n\
+            "# Settings. Edit and save (Ctrl+S): changes apply immediately.\n\
              \n\
              # Editor font size in points (8-40). Ctrl+= / Ctrl+- / Ctrl+0 also change it.\n\
              font_size = {}\n\
@@ -101,12 +104,16 @@ impl Settings {
              show_whitespace = {}\n\
              \n\
              # Reopen tabs (including unsaved changes) on the next start.\n\
-             restore_session = {}\n",
+             restore_session = {}\n\
+             \n\
+             # Open-files rail: auto (slides in from the left edge) | pinned. Ctrl+B toggles.\n\
+             rail = {}\n",
             self.font_size,
             if self.dark { "dark" } else { "light" },
             self.wrap,
             self.show_whitespace,
-            self.restore_session
+            self.restore_session,
+            if self.rail_pinned { "pinned" } else { "auto" }
         )
     }
 
@@ -449,7 +456,7 @@ mod tests {
 
     #[test]
     fn settings_roundtrip() {
-        let s = Settings { font_size: 15.0, dark: false, wrap: false, show_whitespace: true, restore_session: false };
+        let s = Settings { font_size: 15.0, dark: false, wrap: false, show_whitespace: true, restore_session: false, rail_pinned: true };
         assert_eq!(Settings::parse(&s.to_text()), s);
     }
 

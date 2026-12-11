@@ -10,36 +10,43 @@ pub mod document;
 pub mod session;
 
 mod chrome;
+mod command_bar;
+mod input;
 mod overlays;
 
 use std::any::Any;
 use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 use crate::editor::view::{PaintOpts, Zone};
 use crate::gfx::{Gfx, Rect};
-use crate::platform::window::{self, Button, Cursor, Event, Handler, Hit, Host, Mods};
+use crate::platform::window::{self, Cursor, Event, Handler, Hit, Host};
 use crate::platform::{clipboard, dialogs};
 use crate::text::buffer::Selection;
 use crate::text::encoding::{Encoding, Eol};
 use crate::text::search::SearchOptions;
 use crate::text::syntax;
-use crate::ui::input::{InputKey, TextInput};
+use crate::ui::input::TextInput;
 use crate::ui::theme::Theme;
 use commands::Command;
 use document::Document;
 use session::{Session, Settings, TabState};
 
-pub const TITLE_H: f32 = 34.0;
-pub const STATUS_H: f32 = 24.0;
-pub const FIND_ROW_H: f32 = 38.0;
+/// Canvas bands (same color as the text, no borders).
+pub const HEADER_H: f32 = 36.0;
+pub const FOOTER_H: f32 = 26.0;
+/// Open-files rail width.
+pub const RAIL_W: f32 = 252.0;
 
 const TIMER_BLINK: usize = 1;
 const TIMER_PERSIST: usize = 2;
 const TIMER_DRAG: usize = 3;
 const TIMER_STATUS: usize = 4;
+const TIMER_RAIL: usize = 5;
+const TIMER_RAIL_DWELL: usize = 6;
+/// Pointer within this many DIPs of the left edge reveals the rail.
+pub const RAIL_EDGE: f32 = 8.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum StatusItem {
@@ -55,9 +62,19 @@ pub enum StatusItem {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Target {
     MenuBar(usize),
+    /// A file row in the rail.
     Tab(usize),
     TabClose(usize),
     NewTab,
+    Crumb,
+    /// Close one split pane (true = the unfocused one).
+    PaneClose(bool),
+    CmdPill,
+    RailPanel,
+    RailPin,
+    RailOpen,
+    RailRecent(usize),
+    FindPanel,
     Caption,
     Min,
     Max,
@@ -75,10 +92,9 @@ pub enum Target {
     Status(StatusItem),
     MenuItem(usize),
     MenuPanel,
-    PaletteInput,
-    PaletteItem(usize),
-    PalettePanel,
-    GotoInput,
+    BarInput,
+    BarItem(usize),
+    BarPanel,
     PromptButton(usize),
     Modal,
     /// The unfocused split pane.
@@ -92,8 +108,7 @@ pub enum Focus {
     Editor,
     Find,
     Replace,
-    Goto,
-    Palette,
+    Bar,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -120,13 +135,6 @@ pub struct Menu {
     pub hover: Option<usize>,
 }
 
-pub struct Palette {
-    pub input: TextInput,
-    pub items: Vec<usize>,
-    pub selected: usize,
-    pub scroll: usize,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PromptKind {
     CloseTab(u64),
@@ -144,6 +152,13 @@ pub struct Prompt {
 /// Split view: the unfocused pane shows doc `other`. When both panes show
 /// the same doc, the unfocused pane's carets/scroll are `parked` here and
 /// swapped in to paint (`fix_split` keeps that invariant).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DropTarget {
+    Focused,
+    Other,
+    NewSplit,
+}
+
 pub struct Split {
     pub other: u64,
     parked: Option<crate::editor::ViewSnap>,
@@ -169,8 +184,7 @@ pub struct App {
     next_id: u64,
     pub focus: Focus,
     pub find: FindBar,
-    pub goto: Option<TextInput>,
-    pub palette: Option<Palette>,
+    pub bar: Option<command_bar::CommandBar>,
     pub menu: Option<Menu>,
     pub prompt: Option<Prompt>,
     pub hits: Vec<(Rect, Target)>,
@@ -183,7 +197,16 @@ pub struct App {
     closed: Vec<PathBuf>,
     /// Last copy: text, per-selection parts, whole-line copy (no selection).
     clip_meta: Option<(String, Vec<String>, bool)>,
-    pub tab_scroll: f32,
+    /// Rail: pinned (docked) is a setting; `rail_open` is the hover overlay.
+    pub rail_pinned: bool,
+    pub rail_open: bool,
+    rail_scroll: f32,
+    /// Alt pressed alone: show the classic menu strip.
+    alt_menu: bool,
+    /// Pointer is resting at the left edge (rail reveal pending).
+    rail_dwell: bool,
+    /// Most recently used doc ids (command bar order).
+    mru: Vec<u64>,
     title_cache: String,
     first_frame: bool,
     hwnd: HWND,
@@ -246,7 +269,7 @@ impl App {
         crate::prof("app new");
         let settings = Settings::load();
         let theme = if settings.dark { Theme::dark() } else { Theme::light() };
-        let gfx = Gfx::new(hwnd, dpi, settings.font_size, include_bytes!("../../assets/brand/icon-32.bgra")).expect("Direct2D init");
+        let gfx = Gfx::new(hwnd, dpi, settings.font_size).expect("Direct2D init");
         crate::prof("gfx ready");
         window::set_border_color(hwnd, 0x262626, settings.dark);
         let mut app = App {
@@ -265,8 +288,7 @@ impl App {
                 opts: SearchOptions::default(),
                 origin: 0,
             },
-            goto: None,
-            palette: None,
+            bar: None,
             menu: None,
             prompt: None,
             hits: Vec::new(),
@@ -278,7 +300,12 @@ impl App {
             status: None,
             closed: Vec::new(),
             clip_meta: None,
-            tab_scroll: 0.0,
+            rail_pinned: false,
+            rail_open: false,
+            rail_scroll: 0.0,
+            alt_menu: false,
+            rail_dwell: false,
+            mru: Vec::new(),
             title_cache: String::new(),
             first_frame: false,
             hwnd,
@@ -287,6 +314,7 @@ impl App {
             tab_drag: None,
             divider_drag: false,
         };
+        app.rail_pinned = app.settings.rail_pinned;
         app.apply_theme_border();
         app.restore(cli);
         crate::prof("session restored");
@@ -720,18 +748,74 @@ impl App {
 
     // ------------------------------------------------------------ layout
 
-    pub fn find_height(&self) -> f32 {
-        match (self.find.open, self.find.replace) {
-            (false, _) => 0.0,
-            (true, false) => FIND_ROW_H,
-            (true, true) => FIND_ROW_H * 2.0 - 8.0,
+    /// The text canvas: between the header and footer bands, right of a
+    /// pinned rail.
+    pub(super) fn content_rect(&self) -> Rect {
+        let x = if self.rail_pinned { RAIL_W } else { 0.0 };
+        Rect::new(x, HEADER_H, (self.size.0 - x).max(0.0), (self.size.1 - HEADER_H - FOOTER_H).max(0.0))
+    }
+
+    pub(super) fn rail_visible(&self) -> bool {
+        self.rail_pinned || self.rail_open
+    }
+
+    /// Keep the most-recently-used order (command bar file list).
+    fn touch_mru(&mut self) {
+        let id = self.docs[self.active].id;
+        self.mru.retain(|x| *x != id && self.docs.iter().any(|d| d.id == *x));
+        self.mru.insert(0, id);
+        for d in &self.docs {
+            if !self.mru.contains(&d.id) {
+                self.mru.push(d.id);
+            }
         }
     }
 
-    /// Everything between the title/find bar and the status bar.
-    fn content_rect(&self) -> Rect {
-        let top = TITLE_H + self.find_height();
-        Rect::new(0.0, top, self.size.0, (self.size.1 - top - STATUS_H).max(0.0))
+    /// Show the rail briefly (tab switching while it's hidden).
+    fn flash_rail(&mut self, host: &Host) {
+        if !self.rail_pinned {
+            self.rail_open = true;
+            host.set_timer(TIMER_RAIL, 900);
+        }
+    }
+
+    /// Close a split pane; the remaining pane keeps its file and view.
+    fn close_pane(&mut self, other: bool) {
+        if self.split.is_none() {
+            return;
+        }
+        if !other {
+            self.focus_other_pane();
+            self.fix_split();
+        }
+        self.split = None;
+    }
+
+    /// Where a file dragged out of the rail would land.
+    pub(super) fn drop_target(&self) -> Option<DropTarget> {
+        let (mx, my) = self.mouse?;
+        let content = self.content_rect();
+        if !content.contains(mx, my) || mx < RAIL_W.max(content.x) && self.rail_visible() {
+            return None;
+        }
+        match self.pane_rects() {
+            (focused, Some(_)) if focused.contains(mx, my) => Some(DropTarget::Focused),
+            (_, Some((other, _))) => Some(if other.contains(mx, my) { DropTarget::Other } else { DropTarget::Focused }),
+            (_, None) => Some(DropTarget::NewSplit),
+        }
+    }
+
+    /// Show `doc_index` in the other split pane (rail drag-to-split).
+    fn open_in_other_pane(&mut self, doc_index: usize) {
+        let id = self.docs[doc_index].id;
+        match self.split.as_mut() {
+            Some(sp) => {
+                // A parked view belongs to the old other doc: drop it.
+                sp.parked = None;
+                sp.other = id;
+            }
+            None => self.split = Some(Split { other: id, parked: None, focus_right: false, ratio: 0.5 }),
+        }
     }
 
     /// (focused pane, Some((other pane, divider hit area)) when split).
@@ -1019,11 +1103,17 @@ impl App {
                     self.reveal(true);
                 }
             }
-            GotoLine => {
-                let mut input = TextInput::new("");
-                input.placeholder = "Line number, or line:column";
-                self.goto = Some(input);
-                self.focus = Focus::Goto;
+            GotoLine => self.open_bar(":"),
+            QuickOpen => self.open_bar(""),
+            ToggleRail => {
+                self.rail_pinned = !self.rail_pinned;
+                self.rail_open = false;
+                self.settings.rail_pinned = self.rail_pinned;
+                self.settings.save();
+            }
+            ShowMenu => {
+                self.alt_menu = true;
+                self.open_bar_menu(0);
             }
             ToggleComment => {
                 self.doc_mut().editor.toggle_comment();
@@ -1060,7 +1150,7 @@ impl App {
                 self.docs[i].editor.add_caret_vertical(gfx, theme, cmd == AddCaretBelow);
                 reveal = true;
             }
-            CommandPalette => self.open_palette(),
+            CommandPalette => self.open_bar(">"),
             ToggleWrap => {
                 let ed = &mut self.docs[i].editor;
                 ed.wrap = !ed.wrap;
@@ -1116,6 +1206,7 @@ impl App {
                 let n = self.docs.len();
                 self.active = if cmd == NextTab { (i + 1) % n } else { (i + n - 1) % n };
                 self.focus = Focus::Editor;
+                self.flash_rail(host);
             }
             ToggleRestoreSession => {
                 self.settings.restore_session = !self.settings.restore_session;
@@ -1146,14 +1237,6 @@ impl App {
                 } else if let Err(e) = self.doc_mut().reopen_with(enc) {
                     self.set_status(format!("Can't reopen: {e}"));
                 }
-            }
-            About => {
-                self.set_status(format!(
-                    "notepad-rs {} · native Win32 + Direct2D · {} languages",
-                    env!("CARGO_PKG_VERSION"),
-                    syntax::LANGS.len()
-                ));
-                host.set_timer(TIMER_STATUS, 6000);
             }
         }
         if reveal {
@@ -1210,670 +1293,13 @@ impl App {
         self.reveal(true);
     }
 
-    fn goto_submit(&mut self) {
-        let Some(input) = self.goto.take() else { return };
-        self.focus = Focus::Editor;
-        let text = input.text();
-        let mut parts = text.trim().split([':', ',']);
-        let line: usize = match parts.next().and_then(|l| l.trim().parse().ok()) {
-            Some(l) => l,
-            None => return,
-        };
-        let col: usize = parts.next().and_then(|c| c.trim().parse().ok()).unwrap_or(1);
-        let ed = &mut self.docs[self.active].editor;
-        let line = line.max(1).min(ed.buffer.len_lines()) - 1;
-        let pos = ed.buffer.rope.line_to_char(line) + (col.max(1) - 1).min(ed.buffer.line_len(line));
-        ed.set_caret(pos);
-        self.reveal(true);
-    }
-
-    fn open_palette(&mut self) {
-        let mut p = Palette { input: TextInput::new("Type a command…"), items: Vec::new(), selected: 0, scroll: 0 };
-        p.items = (0..commands::COMMANDS.len()).collect();
-        self.palette = Some(p);
-        self.focus = Focus::Palette;
-    }
-
-    fn filter_palette(&mut self) {
-        let Some(p) = &mut self.palette else { return };
-        let q = p.input.text();
-        let mut scored: Vec<(i32, usize)> = commands::COMMANDS
-            .iter()
-            .enumerate()
-            .filter_map(|(i, c)| fuzzy_score(&q, c.label).map(|s| (s, i)))
-            .collect();
-        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        p.items = scored.into_iter().map(|(_, i)| i).collect();
-        p.selected = 0;
-        p.scroll = 0;
-    }
-
-    fn close_overlays(&mut self) {
-        self.palette = None;
-        self.goto = None;
-        self.menu = None;
-        if matches!(self.focus, Focus::Palette | Focus::Goto) {
-            self.focus = Focus::Editor;
-        }
-    }
-
-    // ------------------------------------------------------------ keyboard
-
-    fn on_key(&mut self, host: &mut Host, vk: u16, mods: Mods) -> bool {
-        let k = VIRTUAL_KEY(vk);
-        if self.prompt.is_some() {
-            let n = self.prompt.as_ref().unwrap().buttons.len();
-            match k {
-                VK_ESCAPE => self.prompt_choose(host, n - 1),
-                VK_RETURN => {
-                    let d = self.prompt.as_ref().unwrap().default;
-                    self.prompt_choose(host, d);
-                }
-                VK_LEFT | VK_RIGHT | VK_TAB => {
-                    let p = self.prompt.as_mut().unwrap();
-                    p.default = if k == VK_LEFT || (k == VK_TAB && mods.shift) { (p.default + n - 1) % n } else { (p.default + 1) % n };
-                }
-                VK_N | VK_D => self.prompt_choose(host, 1),
-                VK_S => self.prompt_choose(host, 0),
-                _ => {}
-            }
-            host.invalidate();
-            return true;
-        }
-        if self.menu.is_some() {
-            if self.menu_key(host, k) {
-                host.invalidate();
-                return true;
-            }
-            self.menu = None;
-        }
-        // Focused text inputs get first pick.
-        match self.focus {
-            Focus::Palette => {
-                let consumed = self.palette_key(host, k, mods);
-                host.invalidate();
-                if consumed {
-                    return true;
-                }
-            }
-            Focus::Goto => {
-                match k {
-                    VK_RETURN => self.goto_submit(),
-                    VK_ESCAPE => self.close_overlays(),
-                    _ => {
-                        if let Some(input) = &mut self.goto {
-                            input.key(self.hwnd, vk, mods);
-                        }
-                    }
-                }
-                self.bump_caret(host);
-                host.invalidate();
-                if !mods.ctrl || matches!(k, VK_A | VK_C | VK_V | VK_X) || k == VK_RETURN || k == VK_ESCAPE {
-                    return true;
-                }
-            }
-            Focus::Find | Focus::Replace => {
-                let in_replace = self.focus == Focus::Replace;
-                let handled = match k {
-                    VK_ESCAPE => {
-                        self.close_find();
-                        true
-                    }
-                    VK_RETURN if in_replace && mods.ctrl && mods.alt => {
-                        self.replace_all();
-                        true
-                    }
-                    VK_RETURN if in_replace => {
-                        self.replace_one();
-                        true
-                    }
-                    VK_RETURN => {
-                        self.exec(host, if mods.shift { Command::FindPrev } else { Command::FindNext });
-                        true
-                    }
-                    VK_TAB if self.find.replace => {
-                        self.focus = if in_replace { Focus::Find } else { Focus::Replace };
-                        true
-                    }
-                    VK_C | VK_W | VK_R if mods.alt && !mods.ctrl => {
-                        match k {
-                            VK_C => self.find.opts.case_sensitive ^= true,
-                            VK_W => self.find.opts.whole_word ^= true,
-                            _ => self.find.opts.regex ^= true,
-                        }
-                        self.search_incremental();
-                        true
-                    }
-                    _ => {
-                        let input = if in_replace { &mut self.find.replacement } else { &mut self.find.query };
-                        match input.key(self.hwnd, vk, mods) {
-                            InputKey::Changed => {
-                                if !in_replace {
-                                    self.search_incremental();
-                                }
-                                true
-                            }
-                            InputKey::Handled => true,
-                            InputKey::Ignored => false,
-                        }
-                    }
-                };
-                if handled {
-                    self.bump_caret(host);
-                    host.invalidate();
-                    return true;
-                }
-            }
-            Focus::Editor => {}
-        }
-        if let Some(cmd) = commands::lookup(vk, mods) {
-            self.exec(host, cmd);
-            return true;
-        }
-        if self.focus == Focus::Editor && self.editor_key(host, k, mods) {
-            self.bump_caret(host);
-            self.schedule_persist(host);
-            host.invalidate();
-            return true;
-        }
-        false
-    }
-
-    fn menu_key(&mut self, host: &mut Host, k: VIRTUAL_KEY) -> bool {
-        let Some(menu) = &mut self.menu else { return false };
-        let n = menu.items.len();
-        let step = |from: Option<usize>, down: bool, items: &[MenuEntry]| -> Option<usize> {
-            let mut i = from.unwrap_or(if down { n - 1 } else { 0 });
-            for _ in 0..n {
-                i = if down { (i + 1) % n } else { (i + n - 1) % n };
-                if items[i].cmd.is_some() {
-                    return Some(i);
-                }
-            }
-            None
-        };
-        match k {
-            VK_ESCAPE => self.menu = None,
-            VK_DOWN => menu.hover = step(menu.hover, true, &menu.items),
-            VK_UP => menu.hover = step(menu.hover, false, &menu.items),
-            VK_LEFT | VK_RIGHT => {
-                if let MenuKind::Bar(b) = menu.kind {
-                    let count = overlays::MENU_BAR.len();
-                    let nb = if k == VK_RIGHT { (b + 1) % count } else { (b + count - 1) % count };
-                    self.open_bar_menu(nb);
-                    if let Some(m) = &mut self.menu {
-                        m.hover = step(None, true, &m.items);
-                    }
-                }
-            }
-            VK_RETURN | VK_SPACE => {
-                if let Some(cmd) = menu.hover.and_then(|h| menu.items[h].cmd) {
-                    self.menu = None;
-                    self.exec(host, cmd);
-                }
-            }
-            _ => return false,
-        }
-        true
-    }
-
-    fn palette_key(&mut self, host: &mut Host, k: VIRTUAL_KEY, mods: Mods) -> bool {
-        let Some(p) = &mut self.palette else { return false };
-        let n = p.items.len();
-        match k {
-            VK_ESCAPE => self.close_overlays(),
-            VK_DOWN => p.selected = if n == 0 { 0 } else { (p.selected + 1) % n },
-            VK_UP => p.selected = if n == 0 { 0 } else { (p.selected + n - 1) % n },
-            VK_NEXT => p.selected = (p.selected + 10).min(n.saturating_sub(1)),
-            VK_PRIOR => p.selected = p.selected.saturating_sub(10),
-            VK_RETURN => {
-                let cmd = p.items.get(p.selected).map(|i| commands::COMMANDS[*i].cmd);
-                self.close_overlays();
-                if let Some(cmd) = cmd {
-                    self.exec(host, cmd);
-                }
-            }
-            _ => match p.input.key(self.hwnd, k.0, mods) {
-                InputKey::Changed => self.filter_palette(),
-                InputKey::Handled => {}
-                InputKey::Ignored => return mods.ctrl && commands::lookup(k.0, mods) == Some(Command::CommandPalette),
-            },
-        }
-        self.bump_caret(host);
-        true
-    }
-
-    fn replace_one(&mut self) {
-        let (q, r, o) = (self.find.query.text(), self.find.replacement.text(), self.find.opts.clone());
-        if !self.docs[self.active].editor.replace_current(&q, &r, &o) {
-            self.set_status("No matches".into());
-        }
-        self.reveal(true);
-    }
-
-    fn replace_all(&mut self) {
-        let (q, r, o) = (self.find.query.text(), self.find.replacement.text(), self.find.opts.clone());
-        let n = self.docs[self.active].editor.replace_all(&q, &r, &o);
-        self.set_status(format!("Replaced {n} occurrence{}", if n == 1 { "" } else { "s" }));
-        self.run_search();
-    }
-
-    fn editor_key(&mut self, host: &mut Host, k: VIRTUAL_KEY, mods: Mods) -> bool {
-        let i = self.active;
-        self.layout_editor();
-        let (gfx, theme) = (&self.gfx, &self.theme);
-        let ed = &mut self.docs[i].editor;
-        let (shift, ctrl) = (mods.shift, mods.ctrl);
-        let mut reveal = true;
-        match k {
-            VK_LEFT | VK_RIGHT | VK_HOME | VK_END => {
-                let right = k == VK_RIGHT;
-                let sels: Vec<Selection> = ed
-                    .sels
-                    .iter()
-                    .map(|s| {
-                        let rope = &ed.buffer.rope;
-                        let pos = match k {
-                            VK_LEFT | VK_RIGHT if !shift && !s.is_empty() && !ctrl => {
-                                if right { s.end() } else { s.start() }
-                            }
-                            VK_LEFT if ctrl => ed.word_left(s.head),
-                            VK_RIGHT if ctrl => ed.word_right(s.head),
-                            VK_LEFT => s.head.saturating_sub(1),
-                            VK_RIGHT => (s.head + 1).min(rope.len_chars()),
-                            VK_HOME if ctrl => 0,
-                            VK_END if ctrl => rope.len_chars(),
-                            VK_HOME => {
-                                let line = rope.char_to_line(s.head);
-                                let start = rope.line_to_char(line);
-                                let indent = rope.line(line).chars().take_while(|c| *c == ' ' || *c == '\t').count();
-                                if s.head == start + indent { start } else { start + indent }
-                            }
-                            _ => ed.buffer.line_range(rope.char_to_line(s.head)).end,
-                        };
-                        if shift { Selection::new(s.anchor, pos) } else { Selection::caret(pos) }
-                    })
-                    .collect();
-                let p = ed.primary;
-                ed.set_sels(sels, p);
-            }
-            VK_UP | VK_DOWN if ctrl && !mods.alt => {
-                let dy = if k == VK_UP { -gfx.line_h } else { gfx.line_h };
-                ed.scroll_by(gfx, theme, dy);
-                reveal = false;
-            }
-            VK_UP | VK_DOWN => ed.move_vertical(gfx, theme, k == VK_DOWN, shift, 1),
-            VK_PRIOR | VK_NEXT => {
-                let rows = ed.viewport_rows(gfx).saturating_sub(1).max(1);
-                let down = k == VK_NEXT;
-                ed.move_vertical(gfx, theme, down, shift, rows);
-                let dy = rows as f32 * gfx.line_h;
-                ed.scroll_by(gfx, theme, if down { dy } else { -dy });
-            }
-            VK_BACK => ed.backspace(ctrl),
-            VK_DELETE => ed.delete_forward(ctrl),
-            VK_RETURN => ed.newline(),
-            VK_TAB if ctrl => return false,
-            VK_TAB if shift => ed.outdent_lines(),
-            VK_TAB => ed.tab(),
-            VK_ESCAPE => {
-                if !ed.collapse() {
-                    if self.find.open {
-                        self.close_find();
-                    } else {
-                        return false;
-                    }
-                }
-                reveal = false;
-            }
-            _ => return false,
-        }
-        if reveal {
-            let head = self.docs[i].editor.primary_sel().head;
-            let (gfx, theme) = (&self.gfx, &self.theme);
-            self.docs[i].editor.reveal(gfx, theme, head, false);
-        }
-        if self.find.open {
-            self.run_search();
-        }
-        let _ = host;
-        true
-    }
-
-    fn on_char(&mut self, host: &mut Host, c: char) {
-        if self.prompt.is_some() || self.menu.is_some() {
-            return;
-        }
-        match self.focus {
-            Focus::Palette => {
-                if let Some(p) = &mut self.palette {
-                    p.input.char(c);
-                }
-                self.filter_palette();
-            }
-            Focus::Goto => {
-                if let Some(g) = &mut self.goto {
-                    g.char(c);
-                }
-            }
-            Focus::Find => {
-                self.find.query.char(c);
-                self.search_incremental();
-            }
-            Focus::Replace => self.find.replacement.char(c),
-            Focus::Editor => {
-                let mut buf = [0u8; 4];
-                let s = c.encode_utf8(&mut buf).to_string();
-                self.doc_mut().editor.insert_text(&s);
-                self.reveal(false);
-                if self.find.open {
-                    self.run_search();
-                }
-                self.schedule_persist(host);
-            }
-        }
-        self.bump_caret(host);
-        host.invalidate();
-    }
-
-    // ------------------------------------------------------------ mouse
-
-    fn on_mouse_down(&mut self, host: &mut Host, x: f32, y: f32, button: Button, mods: Mods, clicks: u32) {
-        let target = self.target_at(x, y);
-        self.bump_caret(host);
-        host.invalidate();
-        if self.prompt.is_some() {
-            if let Some(Target::PromptButton(b)) = target {
-                self.prompt_choose(host, b);
-            }
-            return;
-        }
-        if self.menu.is_some() {
-            match target {
-                Some(Target::MenuItem(idx)) => {
-                    let cmd = self.menu.as_ref().and_then(|m| m.items.get(idx)).and_then(|e| e.cmd);
-                    self.menu = None;
-                    if let Some(cmd) = cmd {
-                        self.exec(host, cmd);
-                    }
-                    return;
-                }
-                Some(Target::MenuPanel) => return,
-                Some(Target::MenuBar(b)) if matches!(self.menu.as_ref().map(|m| m.kind), Some(MenuKind::Bar(cur)) if cur == b) => {
-                    self.menu = None;
-                    return;
-                }
-                Some(Target::MenuBar(_)) => {}
-                _ => {
-                    self.menu = None;
-                    return;
-                }
-            }
-        }
-        if self.palette.is_some() || self.goto.is_some() {
-            match target {
-                Some(Target::PaletteItem(idx)) => {
-                    let cmd = commands::COMMANDS[idx].cmd;
-                    self.close_overlays();
-                    self.exec(host, cmd);
-                    return;
-                }
-                Some(Target::PaletteInput) => {
-                    if let Some(p) = &mut self.palette {
-                        p.input.click(x, mods.shift, clicks);
-                    }
-                    return;
-                }
-                Some(Target::GotoInput) => {
-                    if let Some(g) = &mut self.goto {
-                        g.click(x, mods.shift, clicks);
-                    }
-                    return;
-                }
-                Some(Target::PalettePanel) => return,
-                _ => self.close_overlays(),
-            }
-        }
-        let Some(target) = target else { return };
-        match (target, button) {
-            (Target::MenuBar(b), Button::Left) => self.open_bar_menu(b),
-            (Target::Tab(t), Button::Middle) | (Target::TabClose(t), Button::Middle) => self.request_close_tab(host, t),
-            (Target::Tab(t), Button::Right) => {
-                self.active = t;
-                self.open_menu(MenuKind::Tab(t), (x, y), false);
-            }
-            (Target::OtherPane, _) => {
-                self.focus_other_pane();
-                self.fix_split();
-                self.on_mouse_down(host, x, y, button, mods, clicks);
-            }
-            (Target::Divider, Button::Left) => {
-                self.divider_drag = true;
-                host.capture();
-            }
-            (Target::Tab(t), Button::Left) => {
-                self.active = t;
-                self.tab_drag = Some((t, x, false));
-                host.capture();
-                self.focus = Focus::Editor;
-                if self.find.open {
-                    self.run_search();
-                }
-            }
-            (Target::TabClose(t), Button::Left) => self.request_close_tab(host, t),
-            (Target::NewTab, Button::Left) => self.new_tab(),
-            (Target::Editor, Button::Right) => {
-                self.focus = Focus::Editor;
-                self.layout_editor();
-                let i = self.active;
-                let (gfx, theme) = (&self.gfx, &self.theme);
-                let ed = &mut self.docs[i].editor;
-                let pos = ed.pos_at(gfx, theme, x, y);
-                if !ed.sels.iter().any(|s| s.start() <= pos && pos <= s.end() && !s.is_empty()) {
-                    ed.set_caret(pos);
-                }
-                self.open_menu(MenuKind::Editor, (x, y), false);
-            }
-            (Target::Editor, Button::Left) => {
-                self.focus = Focus::Editor;
-                self.layout_editor();
-                let i = self.active;
-                let (gfx, theme) = (&self.gfx, &self.theme);
-                self.docs[i].editor.mouse_down(gfx, theme, x, y, clicks, mods.shift, mods.ctrl, mods.alt);
-                if self.docs[i].editor.is_dragging() {
-                    self.selecting = true;
-                    host.capture();
-                    host.set_timer(TIMER_DRAG, 30);
-                }
-            }
-            (Target::FindInput, Button::Left) => {
-                self.focus = Focus::Find;
-                self.find.query.click(x, mods.shift, clicks);
-            }
-            (Target::ReplaceInput, Button::Left) => {
-                self.focus = Focus::Replace;
-                self.find.replacement.click(x, mods.shift, clicks);
-            }
-            (Target::FindToggle(t), Button::Left) => {
-                match t {
-                    0 => self.find.opts.case_sensitive ^= true,
-                    1 => self.find.opts.whole_word ^= true,
-                    _ => self.find.opts.regex ^= true,
-                }
-                self.search_incremental();
-            }
-            (Target::FindPrev, Button::Left) => self.exec(host, Command::FindPrev),
-            (Target::FindNext, Button::Left) => self.exec(host, Command::FindNext),
-            (Target::FindClose, Button::Left) => self.close_find(),
-            (Target::ReplaceExpand, Button::Left) => {
-                self.find.replace = !self.find.replace;
-                if !self.find.replace && self.focus == Focus::Replace {
-                    self.focus = Focus::Find;
-                }
-            }
-            (Target::ReplaceOne, Button::Left) => self.replace_one(),
-            (Target::ReplaceAll, Button::Left) => self.replace_all(),
-            (Target::Status(StatusItem::Position), Button::Left) => self.exec(host, Command::GotoLine),
-            (Target::Status(StatusItem::Zoom), Button::Left) => self.exec(host, Command::ZoomReset),
-            (Target::Status(item), Button::Left) => self.open_menu(MenuKind::Status(item), (x, y), true),
-            _ => {}
-        }
-    }
-
-    fn on_mouse_move(&mut self, host: &mut Host, x: f32, y: f32) {
-        self.mouse = Some((x, y));
-        if self.divider_drag {
-            let a = self.content_rect();
-            if let Some(sp) = &mut self.split {
-                let frac = ((x - a.x) / a.w.max(1.0)).clamp(0.15, 0.85);
-                // Ratio is the left pane's share.
-                sp.ratio = frac;
-            }
-            host.invalidate();
-            return;
-        }
-        if let Some((from, press_x, moved)) = self.tab_drag {
-            if !moved && (x - press_x).abs() < 6.0 {
-                return;
-            }
-            self.tab_drag = Some((from, press_x, true));
-            let over = self.hits.iter().find_map(|(r, t)| match t {
-                Target::Tab(k) if x >= r.x && x < r.right() => Some(*k),
-                _ => None,
-            });
-            if let Some(to) = over.filter(|to| *to != from && *to < self.docs.len()) {
-                let doc = self.docs.remove(from);
-                self.docs.insert(to, doc);
-                self.active = to;
-                self.tab_drag = Some((to, press_x, true));
-                // Keep the hit map consistent until the next paint.
-                for (_, t) in &mut self.hits {
-                    match t {
-                        Target::Tab(k) | Target::TabClose(k) if *k == from => *k = to,
-                        Target::Tab(k) | Target::TabClose(k) if *k == to => *k = from,
-                        _ => {}
-                    }
-                }
-                self.schedule_persist(host);
-            }
-            host.invalidate();
-            return;
-        }
-        if self.selecting {
-            let i = self.active;
-            let (gfx, theme) = (&self.gfx, &self.theme);
-            self.docs[i].editor.mouse_drag(gfx, theme, x, y);
-            host.invalidate();
-            return;
-        }
-        let target = self.target_at(x, y);
-        if let Some(menu) = &mut self.menu {
-            let hover = match target {
-                Some(Target::MenuItem(i)) => Some(i),
-                _ => menu.hover.filter(|_| matches!(target, Some(Target::MenuPanel))),
-            };
-            if hover != menu.hover {
-                menu.hover = hover;
-                host.invalidate();
-            }
-            // Sliding across the menu bar switches menus.
-            if let (MenuKind::Bar(cur), Some(Target::MenuBar(b))) = (menu.kind, target) {
-                if cur != b {
-                    self.open_bar_menu(b);
-                    host.invalidate();
-                }
-            }
-        }
-        if let Some(Target::PaletteItem(idx)) = target {
-            if let Some(p) = &mut self.palette {
-                if let Some(pos) = p.items.iter().position(|i| *i == idx) {
-                    if p.selected != pos {
-                        p.selected = pos;
-                        host.invalidate();
-                    }
-                }
-            }
-        }
-        let gutter_change = target == Some(Target::Editor) && {
-            let ed = &self.docs[self.active].editor;
-            let in_gutter = x < ed.view.text_x;
-            in_gutter != ed.view.hover_gutter || ed.view.track.contains(x, y) != ed.view.hover_thumb
-        };
-        if target != self.hover || gutter_change {
-            self.hover = target;
-            host.invalidate();
-        }
-    }
-
-    fn on_mouse_up(&mut self, host: &mut Host) {
-        if self.divider_drag || self.tab_drag.is_some() {
-            self.divider_drag = false;
-            self.tab_drag = None;
-            host.release_capture();
-            host.invalidate();
-        }
-        if self.selecting {
-            self.selecting = false;
-            self.docs[self.active].editor.mouse_up();
-            host.release_capture();
-            host.kill_timer(TIMER_DRAG);
-            host.invalidate();
-        }
-    }
-
-    fn on_wheel(&mut self, host: &mut Host, x: f32, y: f32, dx: f32, dy: f32, mods: Mods) {
-        let target = self.target_at(x, y);
-        if self.palette.is_some() {
-            if let Some(p) = &mut self.palette {
-                let n = p.items.len();
-                if dy < 0.0 {
-                    p.selected = (p.selected + 3).min(n.saturating_sub(1));
-                } else {
-                    p.selected = p.selected.saturating_sub(3);
-                }
-            }
-            host.invalidate();
-            return;
-        }
-        match target {
-            Some(Target::Tab(_) | Target::TabClose(_) | Target::NewTab) => {
-                self.tab_scroll = (self.tab_scroll - (dy + dx) * 60.0).max(0.0);
-            }
-            Some(Target::OtherPane) if !mods.ctrl => {
-                self.with_other_pane(|ed, gfx, theme| {
-                    if mods.shift || dx != 0.0 {
-                        let d = if dx != 0.0 { dx } else { -dy };
-                        ed.scroll_x_by(gfx, d * gfx.adv * 8.0);
-                    } else {
-                        ed.scroll_by(gfx, theme, -dy * 3.0 * gfx.line_h);
-                    }
-                });
-            }
-            _ => {
-                if mods.ctrl && dy != 0.0 {
-                    self.exec(host, if dy > 0.0 { Command::ZoomIn } else { Command::ZoomOut });
-                    return;
-                }
-                self.layout_editor();
-                let i = self.active;
-                let (gfx, theme) = (&self.gfx, &self.theme);
-                let ed = &mut self.docs[i].editor;
-                if mods.shift || dx != 0.0 {
-                    let d = if dx != 0.0 { dx } else { -dy };
-                    ed.scroll_x_by(gfx, d * gfx.adv * 8.0);
-                } else {
-                    ed.scroll_by(gfx, theme, -dy * 3.0 * gfx.line_h);
-                }
-            }
-        }
-        host.invalidate();
-    }
 }
 
 impl Handler for App {
     fn event(&mut self, host: &mut Host, ev: Event) -> bool {
         let result = self.event_inner(host, ev);
         self.fix_split();
+        self.touch_mru();
         result
     }
 
@@ -1950,6 +1376,30 @@ impl App {
                 self.status = None;
                 host.invalidate();
             }
+            Event::Timer(TIMER_RAIL) => {
+                host.kill_timer(TIMER_RAIL);
+                let over_rail = self.mouse.map(|(x, _)| x < RAIL_W).unwrap_or(false);
+                if !over_rail && self.tab_drag.is_none() {
+                    self.rail_open = false;
+                    host.invalidate();
+                }
+            }
+            Event::Timer(TIMER_RAIL_DWELL) => {
+                host.kill_timer(TIMER_RAIL_DWELL);
+                let at_edge = self.mouse.map(|(x, _)| x <= RAIL_EDGE).unwrap_or(false);
+                if self.rail_dwell && at_edge && !self.rail_pinned {
+                    self.rail_open = true;
+                    host.invalidate();
+                }
+                self.rail_dwell = false;
+            }
+            Event::AltTap => {
+                self.alt_menu = !self.alt_menu;
+                if !self.alt_menu {
+                    self.menu = None;
+                }
+                host.invalidate();
+            }
             Event::Timer(_) => {}
             Event::Focus(focused) => {
                 if focused && !self.focused {
@@ -1987,13 +1437,7 @@ impl App {
         let (w, h) = self.size;
         self.gfx.clear(self.theme.editor_bg);
 
-        // Title bar + tabs.
-        self.paint_title(host);
-        if !self.first_frame {
-            crate::prof("first frame: title painted");
-        }
-
-        // Editor.
+        // Editor panes.
         let er = self.editor_rect();
         let i = self.active;
         self.docs[i].editor.layout_view(&self.gfx, er);
@@ -2006,9 +1450,6 @@ impl App {
             show_whitespace: self.settings.show_whitespace,
             mouse: self.mouse,
         };
-        if !self.first_frame {
-            crate::prof("first frame: editor laid out");
-        }
         self.docs[i].editor.paint(&self.gfx, &self.theme, &opts);
         if !self.first_frame {
             crate::prof("first frame: editor painted");
@@ -2016,11 +1457,17 @@ impl App {
         self.hits.push((er, Target::Editor));
         self.paint_other_pane();
 
+        // Canvas bands (drawn after the text so they cover overscroll).
+        self.gfx.fill(Rect::new(0.0, 0.0, w, HEADER_H), self.theme.editor_bg);
+        self.gfx.fill(Rect::new(0.0, h - FOOTER_H, w, FOOTER_H), self.theme.editor_bg);
+        self.paint_header(host);
+        self.paint_footer();
         if self.find.open {
-            self.paint_find_bar(Rect::new(0.0, TITLE_H, w, self.find_height()));
+            self.paint_find_panel();
         }
-        self.paint_status(Rect::new(0.0, h - STATUS_H, w, STATUS_H));
+        self.paint_rail();
         self.paint_overlays();
+        self.paint_drag_feedback();
 
         // 1px window border (Win11 DWM border colors don't apply to a
         // client-drawn frame). Hidden when maximized.
@@ -2040,7 +1487,7 @@ impl App {
 
         // Keep the OS title (taskbar, Alt+Tab) in sync.
         let doc = &self.docs[self.active];
-        let title = format!("{}{} — notepad-rs", if doc.is_dirty() { "● " } else { "" }, doc.title());
+        let title = format!("{}{}", if doc.is_dirty() { "● " } else { "" }, doc.title());
         if title != self.title_cache {
             host.set_title(&title);
             self.title_cache = title;
@@ -2060,7 +1507,7 @@ impl App {
             Some(Target::Min) => Hit::Min,
             Some(Target::Max) => Hit::Max,
             Some(Target::Close) => Hit::Close,
-            None if y < TITLE_H => Hit::Caption,
+            None if y < HEADER_H => Hit::Caption,
             _ => Hit::Client,
         }
     }
@@ -2071,7 +1518,7 @@ impl App {
                 Zone::Text => Cursor::IBeam,
                 _ => Cursor::Arrow,
             },
-            Some(Target::FindInput | Target::ReplaceInput | Target::PaletteInput | Target::GotoInput | Target::OtherPane) => Cursor::IBeam,
+            Some(Target::FindInput | Target::ReplaceInput | Target::BarInput | Target::OtherPane) => Cursor::IBeam,
             Some(Target::Divider) => Cursor::SizeWE,
             _ => Cursor::Arrow,
         }

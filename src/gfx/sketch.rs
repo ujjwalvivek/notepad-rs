@@ -1,0 +1,187 @@
+//! Hand-drawn icons: polylines on a 16-unit grid, each segment rendered as
+//! a cubic Bézier with a small perpendicular wobble and round caps. The
+//! wobble is seeded per icon/stroke, so icons look inked but never shimmer.
+
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows_numerics::Vector2;
+
+use super::{Color, Gfx, Rect};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Icon {
+    Close,
+    Minimize,
+    Maximize,
+    Restore,
+    Plus,
+    Search,
+    Files,
+    Split,
+    ChevronDown,
+    ChevronRight,
+    ArrowUp,
+    ArrowDown,
+    Check,
+    Replace,
+    Folder,
+    Pin,
+}
+
+type Stroke = &'static [(f32, f32)];
+
+fn strokes(icon: Icon) -> Vec<Vec<(f32, f32)>> {
+    let s = |pts: Stroke| pts.to_vec();
+    match icon {
+        Icon::Close => vec![s(&[(4.0, 4.0), (12.0, 12.2)]), s(&[(12.2, 4.0), (4.0, 12.0)])],
+        Icon::Minimize => vec![s(&[(3.5, 8.6), (12.5, 8.4)])],
+        Icon::Maximize => vec![s(&[(4.0, 4.2), (12.0, 4.0), (12.1, 12.0), (4.0, 12.1), (4.0, 4.2)])],
+        Icon::Restore => vec![
+            s(&[(6.0, 5.6), (6.0, 3.2), (13.0, 3.0), (13.1, 10.0), (10.6, 10.1)]),
+            s(&[(3.0, 6.0), (10.2, 5.9), (10.3, 13.0), (3.0, 13.1), (3.0, 6.0)]),
+        ],
+        Icon::Plus => vec![s(&[(8.0, 3.0), (8.1, 13.0)]), s(&[(3.0, 8.1), (13.0, 7.9)])],
+        Icon::Search => {
+            let mut circle = Vec::new();
+            for k in 0..=10 {
+                let a = k as f32 / 10.0 * std::f32::consts::TAU + 0.4;
+                circle.push((7.0 + 4.2 * a.cos(), 7.0 + 4.2 * a.sin()));
+            }
+            vec![circle, s(&[(10.2, 10.3), (13.6, 13.6)])]
+        }
+        Icon::Files => vec![
+            s(&[(3.0, 4.4), (13.0, 4.6)]),
+            s(&[(3.0, 8.1), (12.0, 7.9)]),
+            s(&[(3.0, 11.7), (9.5, 11.6)]),
+        ],
+        Icon::Split => vec![s(&[(2.6, 3.2), (13.4, 3.0), (13.5, 13.0), (2.6, 13.1), (2.6, 3.2)]), s(&[(8.0, 3.2), (8.1, 13.0)])],
+        Icon::ChevronDown => vec![s(&[(4.0, 6.2), (8.0, 10.2), (12.0, 6.0)])],
+        Icon::ChevronRight => vec![s(&[(6.2, 4.0), (10.2, 8.0), (6.0, 12.0)])],
+        Icon::ArrowUp => vec![s(&[(8.0, 13.0), (8.1, 3.4)]), s(&[(4.2, 7.0), (8.1, 3.2), (11.8, 7.2)])],
+        Icon::ArrowDown => vec![s(&[(8.0, 3.0), (7.9, 12.6)]), s(&[(4.2, 9.0), (7.9, 12.8), (11.8, 8.8)])],
+        Icon::Check => vec![s(&[(3.4, 8.6), (6.6, 11.8), (12.8, 4.4)])],
+        Icon::Replace => vec![
+            s(&[(3.0, 6.0), (11.0, 6.0)]),
+            s(&[(8.6, 3.6), (11.2, 6.0), (8.6, 8.4)]),
+            s(&[(13.0, 10.4), (5.0, 10.4)]),
+            s(&[(7.4, 8.0), (4.8, 10.4), (7.4, 12.8)]),
+        ],
+        Icon::Pin => vec![
+            s(&[(5.4, 2.6), (10.6, 2.4)]),
+            s(&[(6.6, 2.6), (6.2, 7.4), (4.0, 9.6), (12.0, 9.5), (9.8, 7.4), (9.4, 2.5)]),
+            s(&[(8.0, 9.6), (8.1, 14.0)]),
+        ],
+        Icon::Folder => vec![s(&[(2.5, 12.5), (2.6, 4.0), (6.4, 4.1), (7.6, 5.6), (13.4, 5.5), (13.5, 12.6), (2.5, 12.5)])],
+    }
+}
+
+/// Deterministic pseudo-random in [-1, 1].
+fn noise(seed: u32) -> f32 {
+    let mut x = seed.wrapping_mul(0x9E37_79B9) ^ 0x85EB_CA6B;
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x2C1B_3C6D);
+    x ^= x >> 12;
+    (x & 0xFFFF) as f32 / 32767.5 - 1.0
+}
+
+impl Gfx {
+    /// Draw a hand-drawn icon centered in `r` (the 16-unit grid scales to
+    /// the smaller side). `weight` ~1.0 is the standard stroke.
+    pub fn icon(&self, icon: Icon, r: Rect, color: Color, weight: f32) {
+        let size = r.w.min(r.h);
+        let scale = size / 16.0;
+        let (ox, oy) = (r.x + (r.w - size) / 2.0, r.y + (r.h - size) / 2.0);
+        let pt = |x: f32, y: f32| Vector2 { X: ox + x * scale, Y: oy + y * scale };
+        let Ok(geometry) = (unsafe { self.d2d.CreatePathGeometry() }) else { return };
+        let Ok(sink) = (unsafe { geometry.Open() }) else { return };
+        let base = icon as u32 * 7919;
+        for (si, stroke) in strokes(icon).iter().enumerate() {
+            let seed = base + si as u32 * 131;
+            let jitter = |k: u32, amt: f32| noise(seed + k) * amt;
+            let p = |i: usize| {
+                let (x, y) = stroke[i];
+                (x + jitter(i as u32 * 2, 0.22), y + jitter(i as u32 * 2 + 1, 0.22))
+            };
+            unsafe {
+                let (x0, y0) = p(0);
+                sink.BeginFigure(pt(x0, y0), D2D1_FIGURE_BEGIN_HOLLOW);
+                for i in 1..stroke.len() {
+                    let (ax, ay) = p(i - 1);
+                    let (bx, by) = p(i);
+                    let (dx, dy) = (bx - ax, by - ay);
+                    let len = (dx * dx + dy * dy).sqrt().max(0.001);
+                    let (nx, ny) = (-dy / len, dx / len);
+                    let bow = (len / 9.0).min(0.55);
+                    let j1 = jitter(100 + i as u32 * 3, bow);
+                    let j2 = jitter(200 + i as u32 * 3, bow);
+                    let seg = D2D1_BEZIER_SEGMENT {
+                        point1: pt(ax + dx / 3.0 + nx * j1, ay + dy / 3.0 + ny * j1),
+                        point2: pt(ax + 2.0 * dx / 3.0 + nx * j2, ay + 2.0 * dy / 3.0 + ny * j2),
+                        point3: pt(bx, by),
+                    };
+                    sink.AddBezier(&seg);
+                }
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            }
+        }
+        unsafe {
+            let _ = sink.Close();
+            self.rt().SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            self.rt().DrawGeometry(&geometry, &self.brush(color), (1.35 * scale * weight).max(1.0), &self.round_stroke);
+            self.rt().SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+        }
+    }
+
+    /// A hand-drawn rectangle outline (traffic lights, focus rings).
+    pub fn sketch_rect(&self, r: Rect, color: Color, width: f32, seed: u32) {
+        let Ok(geometry) = (unsafe { self.d2d.CreatePathGeometry() }) else { return };
+        let Ok(sink) = (unsafe { geometry.Open() }) else { return };
+        let j = |k: u32| noise(seed * 31 + k) * 0.45;
+        let pts = [
+            (r.x + j(1), r.y + j(2)),
+            (r.right() + j(3), r.y + j(4)),
+            (r.right() + j(5), r.bottom() + j(6)),
+            (r.x + j(7), r.bottom() + j(8)),
+            (r.x + j(9) * 0.5, r.y + j(10) * 0.5),
+        ];
+        unsafe {
+            sink.BeginFigure(Vector2 { X: pts[0].0, Y: pts[0].1 }, D2D1_FIGURE_BEGIN_HOLLOW);
+            for w in pts.windows(2) {
+                let ((ax, ay), (bx, by)) = (w[0], w[1]);
+                let (dx, dy) = (bx - ax, by - ay);
+                let len = (dx * dx + dy * dy).sqrt().max(0.001);
+                let (nx, ny) = (-dy / len, dx / len);
+                let k = (ax * 7.0 + by * 13.0) as u32;
+                let (j1, j2) = (noise(seed + k) * 0.5, noise(seed + k + 1) * 0.5);
+                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: Vector2 { X: ax + dx / 3.0 + nx * j1, Y: ay + dy / 3.0 + ny * j1 },
+                    point2: Vector2 { X: ax + 2.0 * dx / 3.0 + nx * j2, Y: ay + 2.0 * dy / 3.0 + ny * j2 },
+                    point3: Vector2 { X: bx, Y: by },
+                });
+            }
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            let _ = sink.Close();
+            self.rt().SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            self.rt().DrawGeometry(&geometry, &self.brush(color), width, &self.round_stroke);
+            self.rt().SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+        }
+    }
+
+    /// Fill a slightly irregular (hand-cut) rectangle.
+    pub fn sketch_fill(&self, r: Rect, color: Color, seed: u32) {
+        let Ok(geometry) = (unsafe { self.d2d.CreatePathGeometry() }) else { return };
+        let Ok(sink) = (unsafe { geometry.Open() }) else { return };
+        let j = |k: u32| noise(seed * 17 + k) * 0.5;
+        unsafe {
+            sink.BeginFigure(Vector2 { X: r.x + j(1), Y: r.y + j(2) }, D2D1_FIGURE_BEGIN_FILLED);
+            for (x, y, k) in [(r.right(), r.y, 3), (r.right(), r.bottom(), 5), (r.x, r.bottom(), 7)] {
+                sink.AddLine(Vector2 { X: x + j(k), Y: y + j(k + 1) });
+            }
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            let _ = sink.Close();
+            self.rt().SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            self.rt().FillGeometry(&geometry, &self.brush(color), None);
+            self.rt().SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+        }
+    }
+}
