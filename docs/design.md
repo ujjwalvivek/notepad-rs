@@ -12,7 +12,8 @@ instant start, squared/dense/dark UI, and an editor that stays fast on
 | Renderer | Software Direct2D target (`NOTEPAD_GPU=1` opts into hardware) | Creating a hardware target loads the GPU driver: ~400 ms cold. Editor frames are 1–2 ms in software |
 | Editor | Own (lite-Zed): ropey rope, transactional undo, multi-cursor, only visible lines laid out | gpui-component's editor targeted ≤50K lines; ours opens a 100 MB / 850K-line log |
 | Highlighting | tree-sitter (curated grammars, viewport-only queries) + a tiny line-based "lite" highlighter for SQL/INI/Batch/PowerShell/Log | The SQL grammar alone was 13 MB of tables |
-| Look | GPUI "Default Dark/Light" tokens, Cascadia Mono 13/20, 1px borders, radius 0, Windows caption buttons | Matches the previous app; mac traffic lights replaced by native-style buttons |
+| Look | Canvas: the window is the document. No menu row / tab strip / status bar; hand-drawn icons; squared traffic lights; one neutral grey ramp per theme (GPUI Default Dark/Light colors, Cascadia Mono 13/20) | "Menus, then tabs, then buttons" is the 1995 layout; everything else is one gesture away |
+| Navigation | Rail on demand (left-edge dwell, Ctrl+B pins), Ctrl+K command bar (files / `>` / `:` / `/`), Alt shows the classic menus | Zero chrome while writing, still discoverable |
 | Persistence | Windows 11 Notepad model: tabs + unsaved edits always come back | Drafts in `%LOCALAPPDATA%\notepad-rs\recovery`, session in `%APPDATA%\notepad-rs` |
 
 ## Layers
@@ -30,6 +31,7 @@ src/
     mod.rs         editing model: multi-cursor ops, folds, bookmarks, search state
     view.rs        line layout cache, paint, hit test, vertical movement, scrolling
   gfx/mod.rs       Direct2D/DirectWrite renderer (our tiny "GPUI"), DIP units
+  gfx/sketch.rs    hand-drawn icons (wobbled Bézier strokes, seeded: no shimmer)
   ui/              theme tokens, text input widget
   platform/        Win32: window + input + custom frame, clipboard, dialogs, single instance
   app/
@@ -37,8 +39,11 @@ src/
     commands.rs    one table → keymap, menus, command palette
     document.rs    file I/O, encoding/EOL, atomic save, external-change reload
     session.rs     settings.ini, session.txt, recovery drafts, GPUI-era migration
-    chrome.rs      title bar (menus, tabs, caption buttons), status bar
-    overlays.rs    menus, find/replace bar, palette, go to line, prompt
+    input.rs       keyboard / mouse routing
+    chrome.rs      header band, traffic lights, footer note, rail, Alt menu strip
+    command_bar.rs Ctrl+K: files, > commands, : line, / find
+    overlays.rs    menus, floating find panel, prompt
+    welcome.rs     welcome / about page (the only branding)
 ```
 
 Rules that keep it fast and correct:
@@ -80,8 +85,11 @@ Lite-Zed touches: command palette (Ctrl+Shift+P), Ctrl+D next occurrence,
 move/duplicate lines, smart indent, comment toggle, settings as a file
 (Ctrl+, opens `settings.ini`; saving applies it).
 
-Out (add only if genuinely missed): LSP, plugins, macros, split view,
-multi-file find, minimap, tab drag-reorder.
+Also: split view (same file twice with independent carets, or two files as
+a joined rail row), drag-reorder in the rail, welcome page.
+
+Out (add only if genuinely missed): LSP, plugins, macros, multi-file find,
+minimap.
 
 ## Phase 4 — replace Notepad (on hold)
 
