@@ -377,6 +377,34 @@ impl Gfx {
         self.fill(Rect::new(r.right() - 1.0, r.y, 1.0, r.h), color);
     }
 
+    /// Draw what follows at `opacity`, shifted by (dx, dy) (animations).
+    pub fn push_fade(&self, opacity: f32, dx: f32, dy: f32) {
+        unsafe {
+            let rt = self.rt();
+            rt.SetTransform(&windows_numerics::Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: dx, M32: dy });
+            if let Ok(layer) = rt.CreateLayer(None) {
+                let params = D2D1_LAYER_PARAMETERS {
+                    contentBounds: D2D_RECT_F { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 },
+                    geometricMask: std::mem::ManuallyDrop::new(None),
+                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform: windows_numerics::Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: 0.0, M32: 0.0 },
+                    opacity: opacity.clamp(0.0, 1.0),
+                    opacityBrush: std::mem::ManuallyDrop::new(None),
+                    layerOptions: D2D1_LAYER_OPTIONS_NONE,
+                };
+                rt.PushLayer(&params, &layer);
+            }
+        }
+    }
+
+    pub fn pop_fade(&self) {
+        unsafe {
+            let rt = self.rt();
+            rt.PopLayer();
+            rt.SetTransform(&windows_numerics::Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: 0.0, M32: 0.0 });
+        }
+    }
+
     pub fn push_clip(&self, r: Rect) {
         unsafe { self.rt().PushAxisAlignedClip(&r.d2d(), D2D1_ANTIALIAS_MODE_ALIASED) };
     }

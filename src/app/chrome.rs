@@ -226,7 +226,9 @@ impl App {
         let t = self.theme.clone();
         let name = doc.title();
         let dirty = doc.is_dirty();
+        let fade = self.motion.drop.value();
         if let Some(target) = self.drop_target() {
+            self.gfx.push_fade(fade, 0.0, 0.0);
             let zone = match (target, self.pane_rects()) {
                 (super::DropTarget::NewSplit, (r, _)) => Rect::new(r.x + r.w / 2.0, r.y, r.w / 2.0, r.h),
                 (super::DropTarget::Focused, (r, _)) => r,
@@ -242,6 +244,7 @@ impl App {
             self.gfx.fill(lr, t.overlay_bg);
             self.gfx.sketch_rect(lr, t.accent.alpha(0.6), 1.0, 22);
             self.gfx.text(label, Font::Ui, lr, t.text, Align::Center);
+            self.gfx.pop_fade();
         }
         // Ghost card.
         let w = self.gfx.measure(&name, Font::Ui).min(220.0) + if dirty { 40.0 } else { 26.0 };
@@ -259,9 +262,17 @@ impl App {
 
     /// Rail: open files, new/open, recently closed.
     pub(super) fn paint_rail(&mut self) {
-        if !self.rail_visible() {
+        let p = self.motion.rail.value();
+        if p <= 0.001 {
             return;
         }
+        let slide = -RAIL_W * (1.0 - p);
+        self.gfx.push_fade(1.0, slide, 0.0);
+        self.paint_rail_body();
+        self.gfx.pop_fade();
+    }
+
+    fn paint_rail_body(&mut self) {
         let t = self.theme.clone();
         let h = self.size.1;
         let panel = Rect::new(0.0, 0.0, RAIL_W, h);

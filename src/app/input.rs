@@ -14,6 +14,8 @@ impl App {
 
     pub(super) fn on_key(&mut self, host: &mut Host, vk: u16, mods: Mods) -> bool {
         let k = VIRTUAL_KEY(vk);
+        // Keys move the caret / view directly: drop any wheel glide.
+        self.motion.scroll_pending = 0.0;
         if self.prompt.is_some() {
             let n = self.prompt.as_ref().unwrap().buttons.len();
             match k {
@@ -302,6 +304,7 @@ impl App {
 
     pub(super) fn on_mouse_down(&mut self, host: &mut Host, x: f32, y: f32, button: Button, mods: Mods, clicks: u32) {
         let target = self.target_at(x, y);
+        self.motion.scroll_pending = 0.0;
         self.bump_caret(host);
         host.invalidate();
         if self.prompt.is_some() {
@@ -658,6 +661,12 @@ impl App {
                 if mods.shift || dx != 0.0 {
                     let d = if dx != 0.0 { dx } else { -dy };
                     ed.scroll_x_by(gfx, d * gfx.adv * 8.0);
+                } else if dy.abs() >= 0.99 {
+                    // Mouse-wheel notches glide; touchpad deltas stay 1:1.
+                    if self.motion.scroll_pending == 0.0 {
+                        self.motion.last_frame = std::time::Instant::now();
+                    }
+                    self.motion.scroll_pending += -dy * 3.0 * gfx.line_h;
                 } else {
                     ed.scroll_by(gfx, theme, -dy * 3.0 * gfx.line_h);
                 }

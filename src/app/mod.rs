@@ -12,6 +12,7 @@ pub mod session;
 mod chrome;
 mod command_bar;
 mod input;
+mod motion;
 mod overlays;
 mod welcome;
 
@@ -46,6 +47,7 @@ const TIMER_DRAG: usize = 3;
 const TIMER_STATUS: usize = 4;
 const TIMER_RAIL: usize = 5;
 const TIMER_RAIL_DWELL: usize = 6;
+const TIMER_ANIM: usize = 7;
 /// Pointer within this many DIPs of the left edge reveals the rail.
 pub const RAIL_EDGE: f32 = 8.0;
 
@@ -211,6 +213,7 @@ pub struct App {
     rail_dwell: bool,
     /// Most recently used doc ids (command bar order).
     mru: Vec<u64>,
+    motion: motion::Motion,
     title_cache: String,
     first_frame: bool,
     hwnd: HWND,
@@ -312,6 +315,7 @@ impl App {
             alt_menu: false,
             rail_dwell: false,
             mru: Vec::new(),
+            motion: motion::Motion::default(),
             title_cache: String::new(),
             first_frame: false,
             hwnd,
@@ -769,6 +773,48 @@ impl App {
 
     pub(super) fn rail_visible(&self) -> bool {
         self.rail_pinned || self.rail_open
+    }
+
+    /// Advance tweens toward the current UI state; apply smooth scroll.
+    fn step_motion(&mut self) {
+        use motion::{OVERLAY_SECS, RAIL_SECS};
+        let m = &mut self.motion;
+        if self.rail_pinned {
+            m.rail.set(1.0);
+        } else {
+            m.rail.to(if self.rail_open { 1.0 } else { 0.0 }, RAIL_SECS);
+        }
+        let bar_open = self.bar.is_some();
+        if bar_open && !m.bar_was_open {
+            m.bar.restart(0.0, 1.0, OVERLAY_SECS);
+        } else if !bar_open {
+            m.bar.set(0.0);
+        }
+        m.bar_was_open = bar_open;
+        let menu_open = self.menu.is_some();
+        if menu_open && !m.menu_was_open {
+            m.menu.restart(0.0, 1.0, 0.09);
+        } else if !menu_open {
+            m.menu.set(0.0);
+        }
+        m.menu_was_open = menu_open;
+        if self.find.open {
+            m.find.to(1.0, OVERLAY_SECS);
+        } else {
+            m.find.set(0.0);
+        }
+        let dropping = matches!(self.tab_drag, Some((_, _, true)));
+        if dropping {
+            m.drop.to(1.0, 0.12);
+        } else {
+            m.drop.set(0.0);
+        }
+        let step = m.scroll_step();
+        if step != 0.0 {
+            let i = self.active;
+            let (gfx, theme) = (&self.gfx, &self.theme);
+            self.docs[i].editor.scroll_by(gfx, theme, step);
+        }
     }
 
     /// Keep the most-recently-used order (command bar file list).
@@ -1418,6 +1464,7 @@ impl App {
                     host.invalidate();
                 }
             }
+            Event::Timer(TIMER_ANIM) => host.invalidate(),
             Event::Timer(TIMER_RAIL_DWELL) => {
                 host.kill_timer(TIMER_RAIL_DWELL);
                 // Either the last event or the real cursor (leaving the client
@@ -1474,6 +1521,8 @@ impl App {
         let (w, h) = self.size;
         self.gfx.clear(self.theme.editor_bg);
 
+        self.step_motion();
+
         // Editor panes.
         let er = self.editor_rect();
         let i = self.active;
@@ -1504,7 +1553,10 @@ impl App {
         self.paint_header(host);
         self.paint_footer();
         if self.find.open {
+            let p = self.motion.find.value();
+            self.gfx.push_fade(p, 0.0, -6.0 * (1.0 - p));
             self.paint_find_panel();
+            self.gfx.pop_fade();
         }
         self.paint_rail();
         self.paint_overlays();
@@ -1517,6 +1569,11 @@ impl App {
             self.gfx.outline(Rect::new(0.0, 0.0, w, h), c);
         }
 
+        if self.motion.animating() {
+            host.set_timer(TIMER_ANIM, 8);
+        } else {
+            host.kill_timer(TIMER_ANIM);
+        }
         let frame_start = std::time::Instant::now();
         let presented = self.gfx.end();
         if std::env::var_os("NOTEPAD_PROFILE").is_some() {

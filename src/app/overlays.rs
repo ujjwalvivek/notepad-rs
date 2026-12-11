@@ -311,10 +311,16 @@ impl App {
     pub(super) fn paint_overlays(&mut self) {
         self.paint_alt_menu();
         if self.menu.is_some() {
+            let p = self.motion.menu.value();
+            self.gfx.push_fade(p, 0.0, -4.0 * (1.0 - p));
             self.paint_menu();
+            self.gfx.pop_fade();
         }
         if self.bar.is_some() {
+            let p = self.motion.bar.value();
+            self.gfx.push_fade(p, 0.0, -8.0 * (1.0 - p));
             self.paint_bar();
+            self.gfx.pop_fade();
         }
         if self.prompt.is_some() {
             self.paint_prompt();
