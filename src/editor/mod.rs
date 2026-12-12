@@ -97,6 +97,11 @@ pub struct Editor {
     /// Longest line seen (chars), for the horizontal scroll extent.
     pub max_line_chars: usize,
     pub view: view::ViewState,
+    /// Draw secret-looking values as dots (app setting, per editor copy).
+    pub mask_secrets: bool,
+    /// Secrets pinned visible (hash of the secret text: survives edits
+    /// elsewhere and line shifts).
+    pub revealed: std::collections::HashSet<u64>,
 }
 
 impl Editor {
@@ -125,6 +130,8 @@ impl Editor {
             search: SearchState::default(),
             max_line_chars,
             view: view::ViewState::default(),
+            mask_secrets: true,
+            revealed: Default::default(),
         }
     }
 

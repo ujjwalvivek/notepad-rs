@@ -39,12 +39,7 @@ pub fn prof(label: &str) {
 
 fn main() {
     prof("main start");
-    let files: Vec<PathBuf> = std::env::args_os()
-        .skip(1)
-        .map(PathBuf::from)
-        .filter(|p| p.is_file())
-        .map(|p| std::path::absolute(&p).unwrap_or(p))
-        .collect();
+    let files = cli_targets(std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect());
 
     // NOTEPAD_INSTANCE isolates test instances from the user's real one.
     let instance_id = std::env::var("NOTEPAD_INSTANCE").unwrap_or_default();
@@ -68,7 +63,7 @@ fn main() {
             ..Default::default()
         }
     });
-    let bg = if settings.dark { 0x0A0A0A } else { 0xFFFFFF };
+    let bg = settings.theme.canvas_hex();
     let hwnd = window::create(&class, bg, placement);
     prof("window created");
 
@@ -78,4 +73,41 @@ fn main() {
     window::show(hwnd);
     prof("window shown");
     window::run_loop();
+}
+
+/// Files to open from the command line: `path` or `path:line[:col]`, made
+/// absolute. When Windows redirects `notepad.exe` here (Image File
+/// Execution Options), the original exe comes first and Notepad's own
+/// switches (/A, /W, /P...) follow: both are dropped, and an unquoted path
+/// with spaces is taken whole, as Notepad does.
+fn cli_targets(mut args: Vec<String>) -> Vec<PathBuf> {
+    use text::indent::split_target;
+    let exists = |a: &str| split_target(a).0.is_file();
+    let redirected = args
+        .first()
+        .and_then(|a| std::path::Path::new(a.trim_matches('"')).file_name().map(|n| n.eq_ignore_ascii_case("notepad.exe")))
+        .unwrap_or(false);
+    if redirected {
+        args.remove(0);
+        args.retain(|a| !a.starts_with('/'));
+        if args.len() > 1 && !args.iter().all(|a| exists(a)) {
+            let joined = args.join(" ");
+            if exists(&joined) {
+                args = vec![joined];
+            }
+        }
+    }
+    args.iter()
+        .filter_map(|a| {
+            let (path, line, col) = split_target(a.trim_matches('"'));
+            if !path.is_file() {
+                return None;
+            }
+            let abs = std::path::absolute(&path).unwrap_or(path);
+            Some(match line {
+                Some(l) => PathBuf::from(format!("{}:{}:{}", abs.display(), l, col.unwrap_or(1))),
+                None => abs,
+            })
+        })
+        .collect()
 }

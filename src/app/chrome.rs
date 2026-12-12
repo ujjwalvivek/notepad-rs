@@ -245,6 +245,12 @@ impl App {
         if zoom != 100 {
             items.push((format!("{zoom}%"), StatusItem::Zoom));
         }
+        // Logs offer a live tail; any followed file shows it's live.
+        if doc.follow {
+            items.push(("● live".to_string(), StatusItem::Follow));
+        } else if ed.lang.id == "log" && doc.path.is_some() {
+            items.push(("follow".to_string(), StatusItem::Follow));
+        }
         items.push((ed.lang.name.to_lowercase(), StatusItem::Language));
 
         // Each item is its own hand-drawn chip, like the header.
@@ -256,7 +262,9 @@ impl App {
             let hot = self.hovered(r) && target != StatusItem::Info;
             self.gfx.fill(r, if hot { t.hover } else { t.editor_bg });
             self.gfx.sketch_rect(r, if hot { t.text_muted } else { t.border_strong }, 1.0, 41 + k as u32);
-            self.gfx.text(&label, Font::UiSmall, r, if hot || expanded { t.text_muted } else { t.text_dim }, Align::Center);
+            let live = target == StatusItem::Follow && self.docs[self.active].follow;
+            let ink = if live { t.accent } else if hot || expanded { t.text_muted } else { t.text_dim };
+            self.gfx.text(&label, Font::UiSmall, r, ink, Align::Center);
             self.hits.push((r, Target::Status(target)));
             x -= 6.0;
         }

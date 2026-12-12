@@ -51,6 +51,7 @@ const TIMER_RAIL: usize = 5;
 const TIMER_RAIL_DWELL: usize = 6;
 const TIMER_ANIM: usize = 7;
 const TIMER_JOB: usize = 8;
+const TIMER_FOLLOW: usize = 9;
 
 /// Brand mark (raw premultiplied BGRA, 128 px): rail header + welcome page.
 pub(crate) static BRAND: &[u8] = include_bytes!("../../assets/brand/icon-128.bgra");
@@ -65,6 +66,8 @@ pub enum StatusItem {
     Encoding,
     Eol,
     Zoom,
+    /// Live tail on / off.
+    Follow,
     /// Informational (lines, size, read-only): not clickable.
     Info,
 }
@@ -331,10 +334,10 @@ impl App {
         // First run = no settings file yet (Settings::load creates it).
         let first_run = !session::settings_path().exists();
         let settings = Settings::load();
-        let theme = if settings.dark { Theme::dark() } else { Theme::light() };
+        let theme = settings.theme.theme();
         let gfx = Gfx::new(hwnd, dpi, settings.font_size).expect("Direct2D init");
         crate::prof("gfx ready");
-        window::set_border_color(hwnd, 0x262626, settings.dark);
+        window::set_border_color(hwnd, settings.theme.border_hex(), settings.theme.is_dark());
         let mut app = App {
             gfx,
             theme,
@@ -412,8 +415,7 @@ impl App {
     }
 
     fn apply_theme_border(&self) {
-        let border = if self.settings.dark { 0x262626 } else { 0xD4D4D4 };
-        window::set_border_color(self.hwnd, border, self.settings.dark);
+        window::set_border_color(self.hwnd, self.settings.theme.border_hex(), self.settings.theme.is_dark());
     }
 
     // ------------------------------------------------------------ documents
@@ -486,6 +488,32 @@ impl App {
         }
     }
 
+    /// Open `path`, or `path:line[:col]` and land on that line.
+    pub(super) fn open_target(&mut self, target: &Path) -> bool {
+        let (path, line, col) = crate::text::indent::split_target(&target.to_string_lossy());
+        if !self.open_path(&path) {
+            return false;
+        }
+        if let Some(line) = line {
+            self.goto(line, col.unwrap_or(1));
+        }
+        true
+    }
+
+    /// Caret to a 1-based line / column of the active document.
+    pub(super) fn goto(&mut self, line: usize, col: usize) {
+        let ed = &mut self.docs[self.active].editor;
+        let line = line.max(1).min(ed.buffer.len_lines()) - 1;
+        let pos = ed.buffer.rope.line_to_char(line) + (col.max(1) - 1).min(ed.buffer.line_len(line));
+        ed.set_caret(pos);
+        if ed.view.rect.h > 0.0 {
+            self.reveal(true);
+        } else {
+            // Not laid out yet (startup): put the line a little below the top.
+            ed.scroll.line = line.saturating_sub(8);
+        }
+    }
+
     fn restore(&mut self, cli: &[PathBuf]) {
         let session = Session::load();
         self.positions = session.positions.clone();
@@ -499,7 +527,7 @@ impl App {
             }
         }
         for path in cli {
-            self.open_path(path);
+            self.open_target(path);
         }
         if self.docs.is_empty() {
             self.new_tab();
@@ -791,14 +819,14 @@ impl App {
     fn reload_settings(&mut self) {
         let new = Settings::load();
         let font_changed = new.font_size != self.settings.font_size;
-        let theme_changed = new.dark != self.settings.dark;
+        let theme_changed = new.theme != self.settings.theme;
         self.settings = new;
         if font_changed {
             let _ = self.gfx.set_mono_size(self.settings.font_size);
             self.invalidate_views();
         }
         if theme_changed {
-            self.theme = if self.settings.dark { Theme::dark() } else { Theme::light() };
+            self.theme = self.settings.theme.theme();
             self.apply_theme_border();
             self.invalidate_views();
         }
@@ -1227,6 +1255,7 @@ impl App {
             return;
         }
         let opts = PaintOpts { focused: false, caret_on: false, show_whitespace: self.settings.show_whitespace, mouse: self.mouse };
+        let mask = self.settings.mask_secrets;
         let other_welcome = self.split.as_ref().and_then(|s| self.docs.iter().find(|d| d.id == s.other)).map(|d| d.welcome).unwrap_or(false);
         if other_welcome {
             self.paint_welcome(rect, false);
@@ -1234,6 +1263,7 @@ impl App {
             self.with_other_pane(|ed, gfx, theme| {
                 ed.layout_view(gfx, rect);
                 ed.view.bleed = (HEADER_H, FOOTER_H);
+                ed.mask_secrets = mask;
                 ed.paint(gfx, theme, &opts);
             });
         }
@@ -1281,7 +1311,7 @@ impl App {
                     | DuplicateLine | DeleteLine | MoveLineUp | MoveLineDown | Indent | Outdent | UpperCase | LowerCase
                     | TrimTrailing | SelectLine | SelectNextOccurrence | SelectAllOccurrences | AddCaretAbove | AddCaretBelow
                     | ToggleWrap | Fold | Unfold | FoldAll | UnfoldAll | ToggleBookmark | SetLanguage(_) | SetEol(_)
-                    | SetEncoding(_) | SetIndent(..)
+                    | SetEncoding(_) | SetIndent(..) | FormatJson | MinifyJson | InsertDateTime | ToggleFollow
             )
         {
             return;
@@ -1502,12 +1532,77 @@ impl App {
                 self.set_status(format!("Zoom {}%", (size / Settings::default().font_size * 100.0).round()));
                 host.set_timer(TIMER_STATUS, 1500);
             }
-            ToggleTheme => {
-                self.settings.dark = !self.settings.dark;
-                self.theme = if self.settings.dark { Theme::dark() } else { Theme::light() };
+            ToggleTheme | SetTheme(_) => {
+                self.settings.theme = match cmd {
+                    SetTheme(name) => name,
+                    _ => self.settings.theme.next(),
+                };
+                self.theme = self.settings.theme.theme();
                 self.apply_theme_border();
                 self.invalidate_views();
                 self.settings.save();
+            }
+            ToggleSecrets => {
+                self.settings.mask_secrets = !self.settings.mask_secrets;
+                self.settings.save();
+                self.set_status(if self.settings.mask_secrets { "Secrets masked".into() } else { "Secrets shown".into() });
+                host.set_timer(TIMER_STATUS, 1500);
+            }
+            ToggleFollow => {
+                let d = &mut self.docs[i];
+                if d.path.is_none() {
+                    self.set_status("Save the file first to follow it".into());
+                } else {
+                    d.follow = !d.follow;
+                    if d.follow {
+                        d.follow_tick();
+                        let end = d.editor.buffer.len_chars();
+                        d.editor.set_caret(end);
+                        reveal = true;
+                        host.set_timer(TIMER_FOLLOW, 400);
+                    }
+                    let msg = if self.docs[i].follow { "Following: new lines appear at the end" } else { "Stopped following" };
+                    self.set_status(msg.into());
+                }
+                host.set_timer(TIMER_STATUS, 2000);
+            }
+            FormatJson | MinifyJson => {
+                let ed = &mut self.docs[i].editor;
+                let sel = ed.primary_sel();
+                let whole = sel.is_empty() || ed.sels.len() > 1;
+                let range = if whole { 0..ed.buffer.len_chars() } else { sel.range() };
+                let src = ed.buffer.slice_string(range.clone());
+                let unit = ed.indent_unit();
+                let indent = (cmd == FormatJson).then_some(unit.as_str());
+                match crate::text::json::reformat(&src, indent) {
+                    Ok(mut out) => {
+                        if !src.ends_with('\n') {
+                            out.truncate(out.trim_end_matches('\n').len());
+                        } else if !out.ends_with('\n') {
+                            out.push('\n');
+                        }
+                        ed.apply(vec![(range.clone(), out)], vec![Selection::caret(range.start)], crate::text::buffer::EditKind::Other);
+                        if whole && ed.lang.id != "json" {
+                            if let Some(lang) = syntax::by_id("json") {
+                                ed.set_language(lang);
+                            }
+                        }
+                        self.set_status(if cmd == FormatJson { "Formatted JSON".into() } else { "Minified JSON".into() });
+                    }
+                    Err(e) => {
+                        let at = range.start + e.offset;
+                        ed.set_caret(at.min(ed.buffer.len_chars()));
+                        let line = ed.caret_line_col().0 + 1;
+                        self.set_status(format!("Invalid JSON: {} (line {line})", e.message));
+                    }
+                }
+                host.set_timer(TIMER_STATUS, 2500);
+                reveal = true;
+            }
+            InsertDateTime => {
+                let stamp = local_time_date();
+                self.docs[i].editor.insert_text(&stamp);
+                reveal = true;
             }
             Fold | Unfold => self.doc_mut().editor.fold_caret(cmd == Fold),
             FoldAll => self.doc_mut().editor.fold_all(),
@@ -1743,6 +1838,27 @@ impl App {
             }
             Event::Timer(TIMER_ANIM) => host.invalidate(),
             Event::Timer(TIMER_JOB) => self.poll_folder_search(host),
+            Event::Timer(TIMER_FOLLOW) => {
+                let mut any = false;
+                let mut changed = false;
+                for k in 0..self.docs.len() {
+                    if self.docs[k].follow {
+                        any = true;
+                        if self.docs[k].follow_tick() {
+                            changed = true;
+                            if k == self.active {
+                                self.reveal(false);
+                            }
+                        }
+                    }
+                }
+                if !any {
+                    host.kill_timer(TIMER_FOLLOW);
+                }
+                if changed {
+                    host.invalidate();
+                }
+            }
             Event::Timer(TIMER_RAIL_DWELL) => {
                 host.kill_timer(TIMER_RAIL_DWELL);
                 // Either the last event or the real cursor (leaving the client
@@ -1776,7 +1892,7 @@ impl App {
             }
             Event::Files(paths) => {
                 for p in &paths {
-                    self.open_path(p);
+                    self.open_target(p);
                 }
                 self.schedule_persist(host);
                 host.invalidate();
@@ -1818,6 +1934,7 @@ impl App {
         if self.docs[i].welcome {
             self.paint_welcome(er, true);
         } else {
+            self.docs[i].editor.mask_secrets = self.settings.mask_secrets;
             self.docs[i].editor.paint(&self.gfx, &self.theme, &opts);
             self.hits.push((er, Target::Editor));
         }
@@ -1921,5 +2038,20 @@ impl App {
         let i = self.active;
         let (gfx, theme) = (&self.gfx, &self.theme);
         self.docs[i].editor.caret_rect(gfx, theme)
+    }
+}
+
+/// The current time and date in the user's short formats, like Notepad's
+/// F5 ("3:07 PM 12/12/2026").
+fn local_time_date() -> String {
+    use windows::core::PCWSTR;
+    use windows::Win32::Globalization::{GetDateFormatEx, GetTimeFormatEx, DATE_SHORTDATE, TIME_NOSECONDS};
+    let mut t = [0u16; 64];
+    let mut d = [0u16; 64];
+    unsafe {
+        let tn = GetTimeFormatEx(PCWSTR::null(), TIME_NOSECONDS, None, PCWSTR::null(), Some(&mut t));
+        let dn = GetDateFormatEx(PCWSTR::null(), DATE_SHORTDATE, None, PCWSTR::null(), Some(&mut d), PCWSTR::null());
+        let s = |buf: &[u16], n: i32| String::from_utf16_lossy(&buf[..(n.max(1) as usize - 1)]);
+        format!("{} {}", s(&t, tn), s(&d, dn))
     }
 }

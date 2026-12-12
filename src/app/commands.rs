@@ -5,6 +5,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 use crate::platform::window::Mods;
 use crate::text::encoding::{Encoding, Eol};
+use crate::ui::theme::ThemeName;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Command {
@@ -57,6 +58,12 @@ pub enum Command {
     ZoomOut,
     ZoomReset,
     ToggleTheme,
+    SetTheme(ThemeName),
+    ToggleSecrets,
+    ToggleFollow,
+    FormatJson,
+    MinifyJson,
+    InsertDateTime,
     Fold,
     Unfold,
     FoldAll,
@@ -144,7 +151,15 @@ pub static COMMANDS: &[CommandInfo] = cmds! {
     ZoomIn, "Zoom In", ["ctrl+=", "ctrl+shift+=", "ctrl+add"];
     ZoomOut, "Zoom Out", ["ctrl+-", "ctrl+subtract"];
     ZoomReset, "Reset Zoom", ["ctrl+0"];
-    ToggleTheme, "Toggle Light/Dark Theme", [];
+    ToggleTheme, "Next Theme (Dark / Light / Rose)", [];
+    SetTheme(ThemeName::Dark), "Theme: Dark", [];
+    SetTheme(ThemeName::Light), "Theme: Light", [];
+    SetTheme(ThemeName::Rose), "Theme: Rose", [];
+    ToggleSecrets, "Mask Secrets", [];
+    ToggleFollow, "Follow File (Live Tail)", [];
+    FormatJson, "Format JSON", [];
+    MinifyJson, "Minify JSON", [];
+    InsertDateTime, "Insert Time/Date", ["f5"];
     Fold, "Fold", ["ctrl+shift+["];
     Unfold, "Unfold", ["ctrl+shift+]"];
     FoldAll, "Fold All", ["alt+0"];

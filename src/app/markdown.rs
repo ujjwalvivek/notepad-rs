@@ -50,7 +50,7 @@ struct TableLaid {
 }
 
 pub struct Cache {
-    key: (u64, u64, u32, bool, u64),
+    key: (u64, u64, u32, u8, u64),
     blocks: Vec<Laid>,
     total_h: f32,
 }
@@ -414,7 +414,7 @@ impl Cache {
     pub fn build(gfx: &Gfx, theme: &Theme, text: &str, width: f32, doc: u64, version: u64, base: Option<&std::path::Path>) -> Cache {
         // The document is part of the key: every freshly opened file starts
         // at version 1, so version alone would reuse another file's preview.
-        let key = (doc, version, width.to_bits(), theme.dark, gfx.generation());
+        let key = (doc, version, width.to_bits(), theme.name as u8, gfx.generation());
         let mono = HSTRING::from("Cascadia Mono");
         let mut blocks = Vec::new();
         let mut y = 0.0f32;
@@ -545,7 +545,7 @@ impl Cache {
     }
 
     pub fn valid(&self, gfx: &Gfx, theme: &Theme, width: f32, doc: u64, version: u64) -> bool {
-        self.key == (doc, version, width.to_bits(), theme.dark, gfx.generation())
+        self.key == (doc, version, width.to_bits(), theme.name as u8, gfx.generation())
     }
 
     pub fn total_height(&self) -> f32 {

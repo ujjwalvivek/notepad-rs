@@ -12,6 +12,14 @@ use super::{char_class, CharClass, Editor};
 use crate::gfx::{Align, Color, Font, Gfx, Icon, Rect};
 use crate::text::buffer::Selection;
 use crate::text::syntax::Token;
+
+/// Stable id of a secret's text (reveal state survives line shifts).
+fn secret_id(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
 use crate::ui::theme::Theme;
 
 /// Lines longer than this are laid out in a window around the viewport
@@ -30,7 +38,9 @@ struct LineLayout {
     u16_map: Option<Vec<u32>>,
     seg_chars: usize,
     spans: Vec<(usize, usize, Token)>,
-    key: (u64, u32, bool),
+    /// Secret values in this segment (segment char ranges).
+    secrets: Vec<Range<usize>>,
+    key: (u64, u32, u8),
 }
 
 impl LineLayout {
@@ -150,7 +160,7 @@ impl Editor {
         } else {
             0
         };
-        let key = (gfx.generation(), wrap_w.to_bits(), theme.dark);
+        let key = (gfx.generation(), wrap_w.to_bits(), theme.name as u8);
         let text = if segmented {
             let r = self.buffer.line_range(line);
             let visible_cols = (self.view.text_w / gfx.adv) as usize + 2 * SEGMENT_PAD + 1000;
@@ -190,7 +200,7 @@ impl Editor {
             gfx.set_color(&layout, 0, utf16.len() as u32, theme.editor_fg);
             self.view.cache.insert(
                 line,
-                LineLayout { text, seg_start, layout, rows: count.max(1) as usize, u16_map, spans: Vec::new(), key, seg_chars },
+                LineLayout { secrets: crate::text::secrets::find(&text), text, seg_start, layout, rows: count.max(1) as usize, u16_map, spans: Vec::new(), key, seg_chars },
             );
         }
         self.view.cache.get(&line).unwrap()
@@ -571,6 +581,17 @@ impl Editor {
                 self.toggle_bookmark(line);
                 return;
             }
+            Zone::Fold(line) if self.mask_secrets && self.fold_at_line(line).is_none() && !self.line_secret_ids(line).is_empty() => {
+                let ids = self.line_secret_ids(line);
+                if ids.iter().all(|id| self.revealed.contains(id)) {
+                    for id in &ids {
+                        self.revealed.remove(id);
+                    }
+                } else {
+                    self.revealed.extend(ids);
+                }
+                return;
+            }
             Zone::Fold(line) if self.is_foldable(line) || self.fold_at_line(line).is_some() => {
                 self.toggle_fold(line);
                 return;
@@ -833,6 +854,9 @@ impl Editor {
             if opts.show_whitespace {
                 self.paint_whitespace(gfx, theme, r, origin_x);
             }
+            if self.mask_secrets {
+                self.paint_secret_masks(gfx, theme, r, origin_x, empty_caret_lines.contains(&r.line) && sels.len() == 1, &sels);
+            }
             if self.fold_at_line(r.line).is_some() {
                 let entry = self.view.cache.get(&r.line).unwrap();
                 let seg_x = entry.seg_start as f32 * gfx.adv;
@@ -873,14 +897,71 @@ impl Editor {
                 gfx.fill(Rect::new(rect.x + 3.0, r.y + 3.0, 3.0, line_h - 6.0), theme.accent);
             }
             let fold_rect = Rect::new(rect.x + self.view.gutter_w - 20.0, r.y, 16.0, line_h);
+            let secrets = if self.mask_secrets { self.line_secret_ids(r.line) } else { Vec::new() };
             if self.fold_at_line(r.line).is_some() {
                 gfx.icon(Icon::ChevronRight, fold_rect.inset(3.0, (fold_rect.h - 10.0) / 2.0), theme.text, 1.0);
+            } else if !secrets.is_empty() {
+                // Eye: the line holds secrets. Accent = pinned visible.
+                let shown = secrets.iter().all(|id| self.revealed.contains(id));
+                let color = if shown { theme.accent } else if hover_gutter { theme.text_muted } else { theme.line_number };
+                gfx.icon(Icon::Eye, Rect::new(fold_rect.x + 1.0, r.y + (line_h - 13.0) / 2.0, 13.0, 13.0), color, 1.0);
             } else if hover_gutter && self.is_foldable(r.line) {
                 gfx.icon(Icon::ChevronDown, fold_rect.inset(3.0, (fold_rect.h - 10.0) / 2.0), theme.fold_marker, 1.0);
             }
         }
 
         self.paint_scrollbar(gfx, theme, opts);
+    }
+
+    /// Ids of the secrets on a laid-out line (empty when not on screen).
+    fn line_secret_ids(&self, line: usize) -> Vec<u64> {
+        let Some(entry) = self.view.cache.get(&line) else { return Vec::new() };
+        if entry.secrets.is_empty() {
+            return Vec::new();
+        }
+        let chars: Vec<char> = entry.text.chars().collect();
+        entry.secrets.iter().map(|r| secret_id(&chars[r.clone()].iter().collect::<String>())).collect()
+    }
+
+    /// Cover each masked secret on a row with a chip of square dots. A
+    /// secret stays readable while a caret or selection touches it (you
+    /// can edit it) or when pinned visible from the gutter eye.
+    fn paint_secret_masks(&mut self, gfx: &Gfx, theme: &Theme, r: &RowInfo, origin_x: f32, active_line: bool, sels: &[Selection]) {
+        let Some(entry) = self.view.cache.get(&r.line) else { return };
+        if entry.secrets.is_empty() {
+            return;
+        }
+        let line_start = self.buffer.rope.line_to_char(r.line);
+        let seg_x = entry.seg_start as f32 * gfx.adv;
+        let chars: Vec<char> = entry.text.chars().collect();
+        for range in &entry.secrets {
+            let (a, b) = (line_start + entry.seg_start + range.start, line_start + entry.seg_start + range.end);
+            if sels.iter().any(|s| s.start() <= b && s.end() >= a) {
+                continue;
+            }
+            if self.revealed.contains(&secret_id(&chars[range.clone()].iter().collect::<String>())) {
+                continue;
+            }
+            let (ua, ub) = (entry.char_to_u16(entry.seg_start + range.start), entry.char_to_u16(entry.seg_start + range.end));
+            for m in hit_test_range(&entry.layout, ua, ub - ua) {
+                let cell = Rect::new(origin_x + seg_x + m.left, r.y + m.top, m.width, gfx.line_h);
+                // Opaque base so no glyph shows through, then the chip.
+                gfx.fill(cell, theme.editor_bg);
+                if active_line {
+                    gfx.fill(cell, theme.active_line);
+                }
+                let chip = Rect::new(cell.x, cell.y + 3.0, cell.w, cell.h - 6.0);
+                gfx.fill_round(chip, 3.0, theme.accent.alpha(0.10));
+                // One square dot per character, centred in its cell.
+                let n = (m.width / gfx.adv).round().max(1.0) as usize;
+                let d = (gfx.adv * 0.55).round().clamp(4.0, 7.0);
+                let cy = (chip.y + (chip.h - d) / 2.0).round();
+                for k in 0..n {
+                    let cx = (cell.x + (k as f32 + 0.5) * gfx.adv - d / 2.0).round();
+                    gfx.fill(Rect::new(cx, cy, d, d), theme.accent.alpha(0.70));
+                }
+            }
+        }
     }
 
     /// Fill the visual extent of a char range across visible rows.

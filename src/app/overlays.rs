@@ -1,5 +1,6 @@
 //! Menus, find bar, command palette, go-to-line and the modal prompt.
 
+use crate::ui::theme::ThemeName;
 use super::commands::{self, Command, Command::*};
 use super::{App, Focus, Menu, MenuEntry, MenuKind, StatusItem, Target, HEADER_H};
 use crate::gfx::{Align, Font, Icon, Rect};
@@ -46,6 +47,10 @@ pub const MENU_BAR: &[(&str, &[Option<Command>])] = &[
             Some(FindPrev),
             Some(GotoLine),
             None,
+            Some(FormatJson),
+            Some(MinifyJson),
+            Some(InsertDateTime),
+            None,
             Some(ToggleComment),
             Some(DuplicateLine),
             Some(DeleteLine),
@@ -82,7 +87,12 @@ pub const MENU_BAR: &[(&str, &[Option<Command>])] = &[
             Some(ToggleWrap),
             Some(ToggleWhitespace),
             Some(ToggleMarkdownPreview),
-            Some(ToggleTheme),
+            Some(ToggleSecrets),
+            Some(ToggleFollow),
+            None,
+            Some(SetTheme(ThemeName::Dark)),
+            Some(SetTheme(ThemeName::Light)),
+            Some(SetTheme(ThemeName::Rose)),
             None,
             Some(ZoomIn),
             Some(ZoomOut),
@@ -117,11 +127,12 @@ impl App {
             ToggleWrap => ed.wrap,
             ToggleWhitespace => self.settings.show_whitespace,
             ToggleRestoreSession => self.settings.restore_session,
-            ToggleTheme => !self.settings.dark,
+            SetTheme(name) => self.settings.theme == name,
+            ToggleSecrets => self.settings.mask_secrets,
+            ToggleFollow => self.docs[self.active].follow,
             _ => false,
         };
         let label = match cmd {
-            ToggleTheme => "Light Theme".to_string(),
             _ => commands::info(cmd).map(|i| i.label.to_string()).unwrap_or_default(),
         };
         let hint = if cmd == Exit { "Alt+F4".to_string() } else { commands::key_hint(cmd) };

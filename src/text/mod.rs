@@ -2,6 +2,9 @@
 
 pub mod buffer;
 pub mod encoding;
+pub mod indent;
+pub mod json;
 pub mod lite;
 pub mod search;
+pub mod secrets;
 pub mod syntax;

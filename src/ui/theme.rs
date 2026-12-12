@@ -1,13 +1,80 @@
 //! Design tokens. Dark is GPUI's "Default Dark" (the look of the previous
-//! gpui-component editor); Light is its "Default Light". Everything is
-//! squared, flat, 1px-border-defined, Zed-dense.
+//! gpui-component editor); Light is its "Default Light"; Rose is drawn from
+//! a wine-and-petal wallpaper (deep wine canvas, petal text, rose accent).
+//! Everything is squared, flat, 1px-border-defined, Zed-dense.
 
 use crate::gfx::{rgb, rgba, Color};
 use crate::text::syntax::Token;
 
+/// The themes on offer (settings.ini `theme =`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ThemeName {
+    Dark,
+    Light,
+    Rose,
+}
+
+impl ThemeName {
+    pub fn parse(s: &str) -> Option<ThemeName> {
+        Some(match s.trim().to_ascii_lowercase().as_str() {
+            "dark" => ThemeName::Dark,
+            "light" => ThemeName::Light,
+            "rose" => ThemeName::Rose,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ThemeName::Dark => "dark",
+            ThemeName::Light => "light",
+            ThemeName::Rose => "rose",
+        }
+    }
+
+    pub fn theme(self) -> Theme {
+        match self {
+            ThemeName::Dark => Theme::dark(),
+            ThemeName::Light => Theme::light(),
+            ThemeName::Rose => Theme::rose(),
+        }
+    }
+
+    pub fn is_dark(self) -> bool {
+        self != ThemeName::Light
+    }
+
+    /// Canvas color as 0xRRGGBB, for the window class brush before the
+    /// first frame (no white flash).
+    pub fn canvas_hex(self) -> u32 {
+        match self {
+            ThemeName::Dark => 0x0A0A0A,
+            ThemeName::Light => 0xFFFFFF,
+            ThemeName::Rose => 0x1D0E16,
+        }
+    }
+
+    /// DWM window outline color.
+    pub fn border_hex(self) -> u32 {
+        match self {
+            ThemeName::Dark => 0x262626,
+            ThemeName::Light => 0xD4D4D4,
+            ThemeName::Rose => 0x4A2839,
+        }
+    }
+
+    pub fn next(self) -> ThemeName {
+        match self {
+            ThemeName::Dark => ThemeName::Light,
+            ThemeName::Light => ThemeName::Rose,
+            ThemeName::Rose => ThemeName::Dark,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Theme {
-    pub dark: bool,
+    pub name: ThemeName,
     // Chrome
     /// Neutral ramp (dark): rail 070707 < canvas 0A0A0A < overlay 101010 <
     /// hover 151515 < active 1B1B1B < border 1E1E1E < strong 2A2A2A.
@@ -52,7 +119,7 @@ pub struct Theme {
 impl Theme {
     pub fn dark() -> Theme {
         Theme {
-            dark: true,
+            name: ThemeName::Dark,
             rail_bg: rgb(0x070707),
             border: rgb(0x1E1E1E),
             border_strong: rgb(0x2A2A2A),
@@ -112,7 +179,7 @@ impl Theme {
 
     pub fn light() -> Theme {
         Theme {
-            dark: false,
+            name: ThemeName::Light,
             rail_bg: rgb(0xF4F4F4),
             border: rgb(0xE6E6E6),
             border_strong: rgb(0xD6D6D6),
@@ -166,6 +233,68 @@ impl Theme {
                 rgb(0x0000A2), // Link
                 rgb(0xDC2626), // Error
                 rgb(0xB45309), // Warning
+            ],
+        }
+    }
+
+    /// Rose: sampled from the wallpaper (wine 280818 / 381828, mauve
+    /// 883858, petal D898A8 / F8D8E8). Same ramp logic as Dark, tinted.
+    pub fn rose() -> Theme {
+        Theme {
+            name: ThemeName::Rose,
+            rail_bg: rgb(0x140910),
+            border: rgb(0x341A28),
+            border_strong: rgb(0x4A2839),
+            window_border: rgb(0x5E3249),
+            window_border_inactive: rgb(0x3E2232),
+            text: rgb(0xF6DCE4),
+            text_muted: rgb(0xC495A8),
+            text_dim: rgb(0x7E5468),
+            hover: rgb(0x2A1521),
+            active: rgb(0x351A29),
+            accent: rgb(0xE58FB0),
+            accent_text: rgb(0x2A0F1C),
+            danger: rgb(0xFF7A8A),
+            input_bg: rgb(0x1D0E16),
+            overlay_bg: rgb(0x24121C),
+            shadow: rgba(0x0A0206, 0.55),
+            backdrop: rgba(0x0A0206, 0.45),
+            match_bg: rgba(0xF5C27A, 0.20),
+            match_current_bg: rgba(0xF5C27A, 0.45),
+            editor_bg: rgb(0x1D0E16),
+            editor_fg: rgb(0xEBCFD9),
+            active_line: rgb(0x25121C),
+            line_number: rgb(0x6A4256),
+            line_number_active: rgb(0xF0C8D6),
+            selection: rgba(0xE58FB0, 0.26),
+            selection_inactive: rgba(0xE58FB0, 0.14),
+            caret: rgb(0xFFE4EC),
+            indent_guide: rgb(0x2C1623),
+            whitespace: rgba(0xC495A8, 0.35),
+            bracket_bg: rgba(0xC495A8, 0.25),
+            word_highlight: rgba(0xF6DCE4, 0.10),
+            scrollbar_thumb: rgba(0x8A5A70, 0.50),
+            scrollbar_thumb_hover: rgba(0xB07890, 0.75),
+            fold_marker: rgb(0x8E6276),
+            syntax: [
+                rgb(0xEBCFD9), // Text
+                rgb(0xF28DB2), // Keyword: hot rose
+                rgb(0xF9D2E0), // Function: petal
+                rgb(0xD7A8F0), // Type: lilac
+                rgb(0xF3C1A6), // String: peach
+                rgb(0xFFD9B8), // Escape
+                rgb(0xFFB38A), // Number: apricot
+                rgb(0xFFB38A), // Constant
+                rgb(0x8C6476), // Comment: dusty mauve
+                rgb(0xE9A0C0), // Attribute
+                rgb(0xE8C4D4), // Property
+                rgb(0xF28DB2), // Tag
+                rgb(0xFFB8D0), // Title
+                rgb(0xC9A0F5), // Special
+                rgb(0xB08898), // Punctuation
+                rgb(0xF4A9C8), // Link
+                rgb(0xFF7A8A), // Error
+                rgb(0xF5C27A), // Warning
             ],
         }
     }

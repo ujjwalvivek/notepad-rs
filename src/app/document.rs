@@ -6,6 +6,7 @@ use std::time::SystemTime;
 
 use crate::editor::Editor;
 use crate::text::encoding::{self, Encoding, Eol};
+use crate::text::buffer::{EditKind, Selection};
 use crate::text::syntax;
 
 pub struct Document {
@@ -17,6 +18,10 @@ pub struct Document {
     /// "Untitled-N" number for unsaved docs.
     pub untitled: usize,
     pub disk_mtime: Option<SystemTime>,
+    /// Bytes of the file we have read (live tail appends from here).
+    pub disk_len: u64,
+    /// Live tail: keep appending what's written to the file.
+    pub follow: bool,
     saved_meta: (Encoding, Eol),
     /// Recovery draft file name (stable per tab).
     pub draft: String,
@@ -45,6 +50,8 @@ impl Document {
             editor,
             untitled: number,
             disk_mtime: None,
+            disk_len: 0,
+            follow: false,
             saved_meta: (Encoding::Utf8, Eol::platform()),
             draft: format!("draft-{}-{id}.txt", std::process::id()),
             draft_version: 0,
@@ -62,9 +69,15 @@ impl Document {
 
     pub fn open(id: u64, path: &Path, wrap: bool) -> std::io::Result<Self> {
         let bytes = std::fs::read(path)?;
+        let disk_len = bytes.len() as u64;
         let (text, encoding, eol) = encoding::decode(bytes);
         let lang = syntax::for_path(Some(path));
         let mut editor = Editor::new(&text, lang);
+        // Match the file's own indentation (tabs vs 2 / 4 / 8 spaces).
+        if let Some((hard, size)) = crate::text::indent::detect(text.lines()) {
+            editor.hard_tabs = hard;
+            editor.tab_size = size;
+        }
         // Wrapping very large files is slow to lay out; start unwrapped.
         editor.wrap = wrap && text.len() < 4 * 1024 * 1024;
         Ok(Self {
@@ -75,6 +88,8 @@ impl Document {
             editor,
             untitled: 0,
             disk_mtime: mtime(path),
+            disk_len,
+            follow: false,
             saved_meta: (encoding, eol),
             draft: format!("draft-{}-{id}.txt", std::process::id()),
             draft_version: 0,
@@ -117,6 +132,7 @@ impl Document {
         let text = self.editor.buffer.rope.to_string();
         let bytes = encoding::encode(&text, self.encoding, self.eol);
         write_atomic(path, &bytes)?;
+        self.disk_len = bytes.len() as u64;
         let first_save = self.path.as_deref() != Some(path);
         self.path = Some(path.to_path_buf());
         self.editor.buffer.mark_saved();
@@ -131,6 +147,44 @@ impl Document {
         Ok(())
     }
 
+    /// Live tail: append what was written to the file since we last read
+    /// it (whole lines only). A shrunk or rewritten file is reloaded.
+    /// True when the text changed.
+    pub fn follow_tick(&mut self) -> bool {
+        use std::io::{Read, Seek, SeekFrom};
+        let Some(path) = self.path.clone() else { return false };
+        let Ok(meta) = std::fs::metadata(&path) else { return false };
+        let len = meta.len();
+        if len == self.disk_len || self.is_dirty() {
+            return false;
+        }
+        if len < self.disk_len || !matches!(self.encoding, Encoding::Utf8 | Encoding::Utf8Bom) {
+            let ok = self.reload().is_ok();
+            let end = self.editor.buffer.len_chars();
+            self.editor.set_caret(end);
+            return ok;
+        }
+        let Ok(mut f) = std::fs::File::open(&path) else { return false };
+        if f.seek(SeekFrom::Start(self.disk_len)).is_err() {
+            return false;
+        }
+        let mut buf = Vec::with_capacity((len - self.disk_len) as usize);
+        if f.take(len - self.disk_len).read_to_end(&mut buf).is_err() {
+            return false;
+        }
+        let Some(last_nl) = buf.iter().rposition(|&b| b == b'\n') else { return false };
+        buf.truncate(last_nl + 1);
+        let consumed = buf.len() as u64;
+        let text = String::from_utf8_lossy(&buf).replace("\r\n", "\n");
+        let end = self.editor.buffer.len_chars();
+        let after = vec![Selection::caret(end + text.chars().count())];
+        self.editor.apply(vec![(end..end, text)], after, EditKind::Other);
+        self.editor.buffer.mark_saved();
+        self.disk_len += consumed;
+        self.disk_mtime = mtime(&path);
+        true
+    }
+
     /// Has the file changed on disk since we loaded/saved it?
     pub fn changed_on_disk(&self) -> bool {
         match (&self.path, self.disk_mtime) {
@@ -143,12 +197,17 @@ impl Document {
     pub fn reload(&mut self) -> std::io::Result<()> {
         let Some(path) = self.path.clone() else { return Ok(()) };
         let bytes = std::fs::read(&path)?;
+        self.disk_len = bytes.len() as u64;
         let (text, encoding, eol) = encoding::decode(bytes);
         let (line, col) = self.editor.caret_line_col();
         let (wrap, scroll) = (self.editor.wrap, self.editor.scroll);
+        let (hard, size, revealed) = (self.editor.hard_tabs, self.editor.tab_size, std::mem::take(&mut self.editor.revealed));
         let lang = self.editor.lang;
         self.editor = Editor::new(&text, lang);
         self.editor.wrap = wrap;
+        self.editor.hard_tabs = hard;
+        self.editor.tab_size = size;
+        self.editor.revealed = revealed;
         self.editor.scroll = scroll;
         let line = line.min(self.editor.buffer.len_lines() - 1);
         let pos = self.editor.buffer.rope.line_to_char(line) + col.min(self.editor.buffer.line_len(line));

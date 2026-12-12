@@ -573,6 +573,7 @@ impl App {
             (Target::Status(StatusItem::Position), Button::Left) => self.exec(host, Command::GotoLine),
             (Target::Status(StatusItem::Zoom), Button::Left) => self.exec(host, Command::ZoomReset),
             (Target::Status(StatusItem::Info), _) => {}
+            (Target::Status(StatusItem::Follow), Button::Left) => self.exec(host, Command::ToggleFollow),
             (Target::Status(item), Button::Left) => self.open_menu(MenuKind::Status(item), (x, y), true),
             _ => {}
         }

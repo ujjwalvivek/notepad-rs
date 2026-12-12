@@ -110,3 +110,21 @@ dark app). The picker is ~500 lines drawn with the same chips and ink as
 everything else: places + drives, a clickable path, Name / Modified / Size,
 keyboard first. Hidden and system entries are skipped like Explorer's
 default view. Save As confirms before replacing a file.
+
+## Secret masking
+
+`text/secrets.rs` finds values, never keys, on one line: known token
+formats; values assigned to secret-ish keys in any syntax (`KEY=`, `"key":`,
+`key:`, `=>`), skipping placeholders, `$ENV` references and bare
+identifiers (`auth: AuthConfig` is code); URL passwords; and a generic net
+for random-looking strings. "Random-looking" means mixed case + digits,
+entropy >= 3.5 bits, and under 40% of the string in word-like runs.
+Identifiers such as `Win32_Graphics_DirectWrite` score 0.8+, keys and base64
+score near 0. Detection runs once per line layout (cached with it), so it
+costs nothing while scrolling.
+
+The view covers each secret with an opaque chip of square dots after the
+text is drawn, so layout, caret movement and copy/paste are unchanged. A
+secret is drawn plainly while a caret or selection touches it, or when its
+line is pinned from the gutter eye (keyed by a hash of the secret, so the
+pin survives edits elsewhere).

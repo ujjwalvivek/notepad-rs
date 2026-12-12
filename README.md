@@ -44,6 +44,8 @@ everything else one gesture away.
 | **Find.** Incremental, case / whole word / regex, match ticks on the scrollbar, replace one or all. | **Light theme.** GPUI Default Light; one neutral grey ramp per theme. |
 | ![Markdown preview](docs/screenshots/markdown.png) | ![Find in folder results](docs/screenshots/search-results.png) |
 | **Markdown preview.** The eye chip opens a live preview beside the text: tables, local images, clickable links that open the file they point to. | **Find in folder.** `#text` searches every file in the open folder; results open as a tab, and `Enter` on a line jumps there. |
+| ![Secret masking](docs/screenshots/secrets.png) | ![Rose theme](docs/screenshots/rose.png) |
+| **Secret masking.** API keys, tokens and passwords show as square dots. Click into one to edit it; the eye after the line number pins a line visible. | **Rose theme.** Wine canvas, petal text, rose accent. Also Dark and Light. |
 | ![File picker](docs/screenshots/picker.png) | ![Welcome page](docs/screenshots/welcome.png) |
 | **File picker.** Places, drives, a clickable path, Name / Modified / Size. Type to filter or paste a path. | **Welcome.** Brand, version and the few keys worth knowing; reopen it any time from the command bar. |
 
@@ -64,9 +66,16 @@ everything else one gesture away.
   back on the next start.
 - **Big files:** only visible lines are laid out and highlighted; a 100 MB,
   850K-line log loads in about 0.2 s of work.
-- **Small comforts:** files reopen at their last caret, even after the tab
-  was closed; `Ctrl+Shift+T` reopens closed files; the size chip shows
-  lines, words and bytes; read-only files say so.
+- **Secrets stay secret:** known token formats (GitHub, OpenAI, Anthropic,
+  AWS, Slack, Stripe, JWTs...), values of `password` / `token` / `api_key`
+  style keys in any syntax, URL passwords and random-looking strings are
+  drawn as dots, so screen sharing an `.env` is safe.
+- **Logs:** `follow` in the footer (or *Follow File*) tails a growing file
+  like `tail -f`; errors and warnings are colored.
+- **Small comforts:** *Format / Minify JSON*; `F5` inserts the time and
+  date like Notepad; indentation (tabs, 2 or 4 spaces) is detected per
+  file; `file:42:7` works on the command line and in `Ctrl+K`; files
+  reopen at their last caret; `Ctrl+Shift+T` reopens closed files.
 
 ## Keys
 
@@ -81,7 +90,18 @@ everything else one gesture away.
 | View | `Alt+Z` wrap · `Ctrl+=` / `Ctrl+-` / `Ctrl+0` zoom · `Ctrl+Shift+[` / `]` fold · `Alt+0` fold all · `Ctrl+F2` / `F2` bookmarks |
 
 Settings live in `settings.ini` (`Ctrl+,` opens it in a tab; saving applies
-it): font size, theme, wrap, whitespace, session restore, rail.
+it): font size, theme (`dark`, `light`, `rose`), wrap, whitespace, session
+restore, rail, secret masking.
+
+### Replace Windows Notepad everywhere
+
+File associations cover double-clicks. To also catch `notepad` in Win+R,
+right-click > *Edit* on scripts, and apps that launch Notepad themselves,
+run once from an elevated PowerShell (undo with `-Undo`):
+
+```powershell
+.\scripts\redirect-notepad.ps1
+```
 
 ## Build
 

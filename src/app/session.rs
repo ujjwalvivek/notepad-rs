@@ -9,6 +9,7 @@
 //!
 //! First run after the GPUI version migrates its JSON files.
 
+use crate::ui::theme::ThemeName;
 use std::path::{Path, PathBuf};
 
 pub fn app_dir() -> PathBuf {
@@ -30,17 +31,19 @@ pub fn settings_path() -> PathBuf {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub font_size: f32,
-    pub dark: bool,
+    pub theme: ThemeName,
     pub wrap: bool,
     pub show_whitespace: bool,
     pub restore_session: bool,
     /// Keep the open-files rail docked instead of auto-hiding.
     pub rail_pinned: bool,
+    /// Hide token-like values behind dots (click in or use the gutter eye).
+    pub mask_secrets: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { font_size: 13.0, dark: true, wrap: true, show_whitespace: false, restore_session: true, rail_pinned: false }
+        Self { font_size: 13.0, theme: ThemeName::Dark, wrap: true, show_whitespace: false, restore_session: true, rail_pinned: false, mask_secrets: true }
     }
 }
 
@@ -74,7 +77,8 @@ impl Settings {
                         s.font_size = n.clamp(8.0, 40.0);
                     }
                 }
-                "theme" => s.dark = v != "light",
+                "theme" => s.theme = ThemeName::parse(v).unwrap_or(s.theme),
+                "mask_secrets" => s.mask_secrets = parse_bool(v).unwrap_or(s.mask_secrets),
                 "word_wrap" => s.wrap = parse_bool(v).unwrap_or(s.wrap),
                 "show_whitespace" => s.show_whitespace = parse_bool(v).unwrap_or(s.show_whitespace),
                 "restore_session" => s.restore_session = parse_bool(v).unwrap_or(s.restore_session),
@@ -92,7 +96,7 @@ impl Settings {
              # Editor font size in points (8-40). Ctrl+= / Ctrl+- / Ctrl+0 also change it.\n\
              font_size = {}\n\
              \n\
-             # dark | light\n\
+             # dark | light | rose\n\
              theme = {}\n\
              \n\
              # Wrap long lines in new tabs (Alt+Z toggles per tab).\n\
@@ -105,13 +109,17 @@ impl Settings {
              restore_session = {}\n\
              \n\
              # Open-files rail: auto (slides in from the left edge) | pinned. Ctrl+B toggles.\n\
-             rail = {}\n",
+             rail = {}\n\
+             \n\
+             # Hide secrets (API keys, tokens, passwords) behind dots until you click in.\n\
+             mask_secrets = {}\n",
             self.font_size,
-            if self.dark { "dark" } else { "light" },
+            self.theme.as_str(),
             self.wrap,
             self.show_whitespace,
             self.restore_session,
-            if self.rail_pinned { "pinned" } else { "auto" }
+            if self.rail_pinned { "pinned" } else { "auto" },
+            self.mask_secrets
         )
     }
 
@@ -128,7 +136,7 @@ impl Settings {
             s.font_size = n as f32;
         }
         if let Some(t) = json.get("theme").and_then(|v| v.str()) {
-            s.dark = t != "light";
+            s.theme = if t == "light" { ThemeName::Light } else { ThemeName::Dark };
         }
         if let Some(b) = json.get("restore_session").and_then(|v| v.boolean()) {
             s.restore_session = b;
@@ -474,7 +482,7 @@ mod tests {
 
     #[test]
     fn settings_roundtrip() {
-        let s = Settings { font_size: 15.0, dark: false, wrap: false, show_whitespace: true, restore_session: false, rail_pinned: true };
+        let s = Settings { font_size: 15.0, theme: ThemeName::Rose, wrap: false, show_whitespace: true, restore_session: false, rail_pinned: true, mask_secrets: false };
         assert_eq!(Settings::parse(&s.to_text()), s);
     }
 

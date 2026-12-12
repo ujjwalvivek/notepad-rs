@@ -22,6 +22,8 @@ pub enum BarItem {
     Goto(usize, usize),
     Find(String),
     FindInFolder(String),
+    /// A typed or pasted path, maybe with :line[:col].
+    OpenPath(PathBuf, Option<usize>, Option<usize>),
     Open,
     New,
 }
@@ -105,6 +107,15 @@ impl App {
                 scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
             }
             let mut items: Vec<BarItem> = scored.into_iter().map(|x| x.2).collect();
+            // A pasted path (`src\main.rs:42`, `C:\x\a.log`) opens directly.
+            if query.contains(['\\', '/', ':']) {
+                let (p, line, col) = crate::text::indent::split_target(query);
+                let base = self.search_root().unwrap_or_default();
+                let p = crate::text::indent::resolve(&base, &p);
+                if p.is_file() {
+                    items.insert(0, BarItem::OpenPath(p, line, col));
+                }
+            }
             items.push(BarItem::Open);
             items.push(BarItem::New);
             items
@@ -129,12 +140,13 @@ impl App {
                 self.open_path(&p);
             }
             BarItem::Cmd(i) => self.exec(host, commands::COMMANDS[i].cmd),
-            BarItem::Goto(line, col) => {
-                let ed = &mut self.docs[self.active].editor;
-                let line = line.max(1).min(ed.buffer.len_lines()) - 1;
-                let pos = ed.buffer.rope.line_to_char(line) + (col.max(1) - 1).min(ed.buffer.line_len(line));
-                ed.set_caret(pos);
-                self.reveal(true);
+            BarItem::Goto(line, col) => self.goto(line, col),
+            BarItem::OpenPath(path, line, col) => {
+                if self.open_path(&path) {
+                    if let Some(line) = line {
+                        self.goto(line, col.unwrap_or(1));
+                    }
+                }
             }
             BarItem::Find(text) => {
                 self.find.query.set(&text);
@@ -261,6 +273,17 @@ impl App {
                     self.gfx.text(&format!("Find “{q}” in folder"), Font::Ui, label_r, t.text, Align::Left);
                     let root = self.search_root().map(|r| r.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).unwrap_or_else(|| "no folder".into());
                     self.gfx.text(&root, Font::UiSmall, right_r, t.text_dim, Align::Right);
+                }
+                BarItem::OpenPath(path, line, _) => {
+                    self.gfx.icon(Icon::File, icon_r, t.text_muted, 0.9);
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let label = match line {
+                        Some(l) => format!("Open {name} at line {l}"),
+                        None => format!("Open {name}"),
+                    };
+                    self.gfx.text(&label, Font::Ui, label_r, t.text, Align::Left);
+                    let dir = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
+                    self.gfx.text(&dir, Font::UiSmall, right_r, t.text_dim, Align::Right);
                 }
                 BarItem::Open => {
                     self.gfx.icon(Icon::Folder, icon_r, t.text_muted, 0.9);
