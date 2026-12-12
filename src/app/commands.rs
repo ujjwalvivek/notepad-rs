@@ -169,7 +169,7 @@ pub static COMMANDS: &[CommandInfo] = cmds! {
     SetIndent(false, 4), "Indent Using Spaces: 4", [];
     SetIndent(true, 4), "Indent Using Tabs", [];
     About, "Welcome / About notepad-rs", [];
-    OpenFolder, "Open Folder…", [];
+    OpenFolder, "Open Folder…", ["ctrl+shift+o"];
     FindInFolder, "Find in Folder…", ["ctrl+shift+f"];
     ToggleMarkdownPreview, "Markdown Preview", ["ctrl+shift+v"];
     CopyPath, "Copy File Path", [];

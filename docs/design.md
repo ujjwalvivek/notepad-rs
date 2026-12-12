@@ -33,7 +33,7 @@ src/
   gfx/mod.rs       Direct2D/DirectWrite renderer (our tiny "GPUI"), DIP units
   gfx/sketch.rs    hand-drawn icons (wobbled Bézier strokes, seeded: no shimmer)
   ui/              theme tokens, text input widget
-  platform/        Win32: window + input + custom frame, clipboard, dialogs, single instance
+  platform/        Win32: window + input + custom frame, clipboard, COM init, single instance
   app/
     mod.rs         App (platform Handler): tabs, input routing, commands
     commands.rs    one table → keymap, menus, command palette
@@ -54,7 +54,7 @@ Rules that keep it fast and correct:
 - **One edit path.** Every change is `Buffer::transact` → one undo step →
   edit log → tree-sitter `Tree::edit`, fold/bookmark shifting.
 - **No re-entrancy.** The app lives in a `RefCell`; anything that pumps
-  messages (file dialogs, `DestroyWindow`) runs through `window::defer`.
+  messages (`DestroyWindow`) runs through `window::defer`.
 - **Startup is parallel.** Fonts and the active tab's tree-sitter compile +
   parse run on background threads while the window and render target are
   created. The icon is raw BGRA (no WIC/COM).
@@ -100,3 +100,13 @@ Installer, default-app registration, `App Paths\notepad.exe` redirect.
 
 Phases 0–3 were built on GPUI + gpui-component (commit `e278486`, branch
 `main`). The native rewrite is on `native-rewrite`.
+
+## In-editor picker
+
+Open, Save As and Open Folder use `app/picker.rs`, not `IFileDialog`.
+The OS dialog was the slowest, least on-brand surface left (a second
+COM-heavy window, its own nested message loop, a light-mode frame on a
+dark app). The picker is ~500 lines drawn with the same chips and ink as
+everything else: places + drives, a clickable path, Name / Modified / Size,
+keyboard first. Hidden and system entries are skipped like Explorer's
+default view. Save As confirms before replacing a file.

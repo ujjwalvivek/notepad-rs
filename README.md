@@ -21,27 +21,32 @@ Most editors still wear the 1995 layout: menus, then tabs, then a status
 bar, then window buttons. notepad-rs keeps only the text and puts
 everything else one gesture away.
 
-- **Canvas.** A quiet breadcrumb, a `Ctrl K` pill and squared, hand-drawn
-  traffic lights. The footer is a dim `line:col · language` note that
-  expands on hover.
-- **Rail on demand.** Rest the pointer on the left edge and your open files
-  slide in; `Ctrl+B` pins them. Drag to reorder, drag onto the page to
-  split.
+- **Canvas.** Text runs edge to edge; a few hand-drawn chips float over it:
+  the breadcrumb, a `Ctrl K` pill and squared traffic lights on top, and
+  `line:col`, size and language at the bottom (click them to change).
+- **Rail on demand.** Rest the pointer on the left edge and the explorer
+  slides in: open files and the open folder in one view, with a filter box.
+  `Ctrl+B` pins it. Drag to reorder, drag onto the page to split.
 - **One command bar.** `Ctrl+K`: type a file name, `>` for commands, `:42`
-  to jump to a line, `/text` to find.
-- **Alt still works.** Tap `Alt` (or `F10`) for the classic File / Edit /
-  Selection / View menus.
+  to jump to a line, `/text` to find, `#text` to search the whole folder.
+- **Alt still works.** Tap `Alt` and the breadcrumb turns into the classic
+  File / Edit / Selection / View menus.
+- **No OS dialogs.** Open, Save As and Open Folder are drawn in the editor,
+  laid out like File Explorer.
 
 ## Tour
 
 | | |
 | --- | --- |
 | ![Open files rail with a split pair](docs/screenshots/rail.png) | ![Command bar](docs/screenshots/command-bar.png) |
-| **Rail + split.** Hover the left edge for open files. Two split files show as one joined row; the focused half is marked. | **Command bar.** Most recently used files first; `Enter` flips back to the previous file. |
+| **Rail.** Open files and the folder tree in one explorer, with a filter that searches the whole folder. | **Command bar.** Most recently used files first; `Enter` flips back to the previous file. |
 | ![Floating find panel](docs/screenshots/find.png) | ![Light theme](docs/screenshots/light.png) |
 | **Find.** Incremental, case / whole word / regex, match ticks on the scrollbar, replace one or all. | **Light theme.** GPUI Default Light; one neutral grey ramp per theme. |
+| ![Markdown preview](docs/screenshots/markdown.png) | ![Find in folder results](docs/screenshots/search-results.png) |
+| **Markdown preview.** The eye chip opens a live preview beside the text: tables, local images, clickable links that open the file they point to. | **Find in folder.** `#text` searches every file in the open folder; results open as a tab, and `Enter` on a line jumps there. |
+| ![File picker](docs/screenshots/picker.png) | ![Welcome page](docs/screenshots/welcome.png) |
+| **File picker.** Places, drives, a clickable path, Name / Modified / Size. Type to filter or paste a path. | **Welcome.** Brand, version and the few keys worth knowing; reopen it any time from the command bar. |
 
-![Welcome page](docs/screenshots/welcome.png)
 
 ## What it does
 
@@ -59,13 +64,16 @@ everything else one gesture away.
   back on the next start.
 - **Big files:** only visible lines are laid out and highlighted; a 100 MB,
   850K-line log loads in about 0.2 s of work.
+- **Small comforts:** files reopen at their last caret, even after the tab
+  was closed; `Ctrl+Shift+T` reopens closed files; the size chip shows
+  lines, words and bytes; read-only files say so.
 
 ## Keys
 
 | | |
 | --- | --- |
 | Anywhere | `Ctrl+K` / `Ctrl+P` go to file · `Ctrl+Shift+P` commands · `Ctrl+B` pin rail · `Alt` menu · `Ctrl+,` settings |
-| Files | `Ctrl+N` new · `Ctrl+O` open · `Ctrl+S` save · `Ctrl+Shift+S` save as · `Ctrl+W` close · `Ctrl+Shift+T` reopen closed · `Ctrl+Tab` next |
+| Files | `Ctrl+N` new · `Ctrl+O` open · `Ctrl+Shift+O` open folder · `Ctrl+S` save · `Ctrl+Shift+S` save as · `Ctrl+W` close · `Ctrl+Shift+T` reopen closed · `Ctrl+Tab` next |
 | Find | `Ctrl+F` find · `Ctrl+H` replace · `F3` / `Shift+F3` next/prev · `Alt+C/W/R` case/word/regex · `Ctrl+G` go to line |
 | Multi-cursor | `Ctrl+D` next occurrence · `Ctrl+Shift+L` all occurrences · `Ctrl+Alt+↑/↓` add caret · `Esc` single caret |
 | Lines | `Alt+↑/↓` move · `Ctrl+Shift+D` duplicate · `Ctrl+Shift+K` delete · `Ctrl+L` select · `Ctrl+/` comment |
