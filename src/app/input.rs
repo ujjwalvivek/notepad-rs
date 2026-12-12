@@ -448,7 +448,7 @@ impl App {
                     | Target::AgentSwitch | Target::AgentOption(..) | Target::AgentAuth(_) | Target::AgentLink(_) | Target::AgentDiff(..)
                     | Target::AgentEdit(_) | Target::AgentKeep(_) | Target::AgentKeepAll | Target::AgentRevert(_) | Target::AgentReviewClose
                     | Target::AgentPopup(_) | Target::AgentChipRemove(_) | Target::AgentAttach | Target::AgentSlash | Target::AgentCommand(_)
-                    | Target::AgentCopy(_) | Target::AgentCopyCode(..) | Target::AgentToggle(_) | Target::AgentPicker(_) | Target::AgentThread(_) | Target::AgentThreadClose(_) | Target::AgentPast(_) | Target::AgentPastToggle
+                    | Target::AgentCopy(_) | Target::AgentCopyCode(..) | Target::AgentToggle(_) | Target::AgentPicker(_) | Target::AgentThread(_) | Target::AgentThreadClose(_) | Target::AgentPast(_) | Target::AgentPastToggle | Target::AgentPastMore | Target::AgentThreadsMore
                     | Target::AgentMenuItem(_) | Target::AgentSelToggle | Target::AgentGroup(_) | Target::AgentCommandsToggle
             )
         {
@@ -643,8 +643,8 @@ impl App {
             (Target::Status(StatusItem::Zoom), Button::Left) => self.exec(host, Command::ZoomReset),
             (Target::Status(StatusItem::Info), _) => {}
             (Target::Status(StatusItem::Follow), Button::Left) => self.exec(host, Command::ToggleFollow),
-            (Target::Status(StatusItem::Branch), Button::Left) => self.open_git(),
-            (Target::Status(StatusItem::Agent), Button::Left) => self.open_agent(),
+            (Target::Status(StatusItem::Branch), Button::Left) => self.toggle_git(),
+            (Target::Status(StatusItem::Agent), Button::Left) => self.toggle_agent(),
             (Target::Status(StatusItem::Terminal), Button::Left) => self.toggle_terminal(),
             (Target::Status(item), Button::Left) => self.open_menu(MenuKind::Status(item), (x, y), true),
             _ => {}
@@ -824,8 +824,9 @@ impl App {
             Some(t @ (Target::GitRow(_) | Target::GitStage(_) | Target::GitDiff | Target::GitPage | Target::GitCommitRow(_))) => self.git_wheel(Some(t), dy),
             Some(
                 Target::AgentPage | Target::AgentInput | Target::AgentLink(_) | Target::AgentOption(..) | Target::AgentDiff(..) | Target::AgentCopy(_)
-                | Target::AgentCopyCode(..) | Target::AgentToggle(_) | Target::AgentGroup(_),
-            ) => self.agent_wheel(dy),
+                | Target::AgentCopyCode(..) | Target::AgentToggle(_) | Target::AgentGroup(_) | Target::AgentThread(_) | Target::AgentThreadClose(_)
+                | Target::AgentPast(_) | Target::AgentPastToggle | Target::AgentPastMore | Target::AgentThreadsMore | Target::AgentCommand(_) | Target::AgentEdit(_),
+            ) => self.agent_wheel(x, y, dy),
             Some(Target::TermPage | Target::TermLive) => self.term_wheel(dy),
             Some(Target::TreeRow(_) | Target::TreeTerminal(_)) => {
                 self.tree_scroll = (self.tree_scroll - dy * 3.0 * 26.0).max(0.0);

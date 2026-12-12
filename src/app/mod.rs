@@ -163,6 +163,8 @@ pub enum Target {
     AgentThreadClose(usize),
     AgentPast(usize),
     AgentPastToggle,
+    AgentPastMore,
+    AgentThreadsMore,
     AgentMenuItem(usize),
     AgentSelToggle,
     AgentGroup(usize),
@@ -377,6 +379,8 @@ pub struct App {
     agent_open: bool,
     term: terminal::TermPage,
     term_open: bool,
+    agent_threads_all: bool,
+    agent_past_limit: usize,
     agent_gen: u64,
     /// Git status letters for the rail: (folder, file -> letter, changed dirs).
     tree_git: Option<(PathBuf, std::collections::HashMap<PathBuf, char>, std::collections::HashSet<PathBuf>)>,
@@ -511,6 +515,8 @@ impl App {
             agent_open: false,
             term: Default::default(),
             term_open: false,
+            agent_threads_all: false,
+            agent_past_limit: 8,
             agent_gen: 0,
             tree_git: None,
             tree_git_stale: true,
@@ -1802,15 +1808,9 @@ impl App {
                 self.settings.save();
             }
             GotoSymbol => self.open_bar("@"),
-            SourceControl => self.open_git(),
+            SourceControl => self.toggle_git(),
             Terminal => self.toggle_terminal(),
-            Agent => {
-                if self.agent_open {
-                    self.close_agent();
-                } else {
-                    self.open_agent();
-                }
-            }
+            Agent => self.toggle_agent(),
             ToggleSecrets => {
                 self.settings.mask_secrets = !self.settings.mask_secrets;
                 self.settings.save();

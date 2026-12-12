@@ -251,15 +251,15 @@ impl App {
         } else if ed.lang.id == "log" && doc.path.is_some() {
             items.push(("follow".to_string(), StatusItem::Follow));
         }
-        let agent_chip = self.agent_chip();
-        if let Some((label, _)) = &agent_chip {
-            items.insert(0, (label.clone(), StatusItem::Agent));
-        }
-        // Terminal: icon chip, always there (leading room for the icon).
+        // The three pages (source control, terminal, agent): icon chips at
+        // the front, always there, each one toggles its page.
+        let git_chip = self.git_chip();
         let term_chip = self.term_chip();
+        let agent_chip = self.agent_chip();
+        items.insert(0, (agent_chip.0.clone(), StatusItem::Agent));
         items.insert(0, (term_chip.0.clone(), StatusItem::Terminal));
-        if let Some((_, branch)) = &doc.git_branch {
-            items.push((branch.clone(), StatusItem::Branch));
+        if let Some((branch, _)) = &git_chip {
+            items.insert(0, (branch.clone(), StatusItem::Branch));
         }
         items.push((ed.lang.name.to_lowercase(), StatusItem::Language));
 
@@ -270,6 +270,7 @@ impl App {
             let icon = match target {
                 StatusItem::Branch => Some(Icon::Branch),
                 StatusItem::Terminal => Some(Icon::Terminal),
+                StatusItem::Agent => Some(Icon::Spark),
                 _ => None,
             };
             let text_w = if label.is_empty() { 0.0 } else { self.gfx.measure(&label, Font::UiSmall) };
@@ -286,10 +287,13 @@ impl App {
             let live = target == StatusItem::Follow && self.docs[self.active].follow;
             let ink = if live {
                 t.accent
-            } else if target == StatusItem::Agent {
-                agent_chip.as_ref().map(|c| c.1).unwrap_or(t.text_dim)
-            } else if target == StatusItem::Terminal {
-                if hot { t.text_muted } else { term_chip.1 }
+            } else if matches!(target, StatusItem::Agent | StatusItem::Terminal | StatusItem::Branch) {
+                let c = match target {
+                    StatusItem::Agent => agent_chip.1,
+                    StatusItem::Terminal => term_chip.1,
+                    _ => git_chip.as_ref().map(|g| g.1).unwrap_or(t.text_dim),
+                };
+                if hot && c == t.text_dim { t.text_muted } else { c }
             } else if hot || expanded {
                 t.text_muted
             } else {

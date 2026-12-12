@@ -257,6 +257,10 @@ pub struct AgentPage {
     /// Past sessions from session/list: (id, title, updated).
     remote_past: Option<Vec<(String, String, String)>>,
     past_open: bool,
+    /// The session panel scrolls when its content is taller than it.
+    side_scroll: f32,
+    side_rect: Rect,
+    side_h: f32,
     /// Past entries shown last frame (click -> session id).
     past_view: Vec<String>,
     /// The agent can reload past sessions; accepts embedded text resources.
@@ -394,6 +398,13 @@ impl AgentPage {
                     _ => {
                         let md = self.md();
                         if user {
+                            if self.title.is_none() {
+                                let first = short_title(text);
+                                if let Some(sid) = &self.session {
+                                    remember_thread(&self.name, &self.cwd, sid, Some(&first));
+                                }
+                                self.title = Some(first);
+                            }
                             self.push(Item::User { text: text.to_string(), md, msg });
                         } else {
                             self.push(Item::Agent { text: text.to_string(), md, msg });
@@ -556,6 +567,14 @@ impl App {
         }
     }
 
+    pub(super) fn toggle_agent(&mut self) {
+        if self.agent_open {
+            self.close_agent();
+        } else {
+            self.open_agent();
+        }
+    }
+
     pub(super) fn close_agent(&mut self) {
         self.agent_open = false;
         if self.focus == Focus::Agent {
@@ -614,6 +633,9 @@ impl App {
             can_list: false,
             remote_past: None,
             past_open: true,
+            side_scroll: 0.0,
+            side_rect: Rect::default(),
+            side_h: 0.0,
             past_view: Vec::new(),
             can_load: false,
             embedded: false,
@@ -780,6 +802,16 @@ impl App {
                                         })
                                         .unwrap_or_default(),
                                 );
+                                let named: Vec<(String, String)> = page.remote_past.iter().flatten().filter(|p| !p.1.is_empty()).map(|p| (p.0.clone(), p.1.clone())).collect();
+                                for p in std::iter::once(&mut page).chain(self.agent_bg.iter_mut()) {
+                                    if let Some(sid) = &p.session {
+                                        if let Some((_, t)) = named.iter().find(|(id, _)| id == sid) {
+                                            if p.title.as_deref().map(|x| x.is_empty() || x == "New thread").unwrap_or(true) {
+                                                p.title = Some(t.clone());
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                         Some(Pend::Setting) => {
@@ -1022,7 +1054,7 @@ impl App {
             }
             page.hist = None;
             if page.title.is_none() {
-                let first: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
+                let first = short_title(&text);
                 page.title = Some(first.clone());
                 if let Some(sid) = page.session.clone() {
                     remember_thread(&page.name, &page.cwd, &sid, Some(&first));
@@ -1205,10 +1237,15 @@ impl App {
         }
     }
 
-    pub(super) fn agent_wheel(&mut self, dy: f32) {
+    pub(super) fn agent_wheel(&mut self, mx: f32, my: f32, dy: f32) {
         let Some(page) = &mut self.agent else { return };
         if page.menu.is_some() {
             page.menu_scroll = (page.menu_scroll - dy * 3.0 * 28.0).max(0.0);
+            return;
+        }
+        if page.side_rect.contains(mx, my) {
+            let max = (page.side_h - page.side_rect.h).max(0.0);
+            page.side_scroll = (page.side_scroll - dy * 60.0).clamp(0.0, max);
             return;
         }
         match &mut page.review {
@@ -1222,6 +1259,12 @@ impl App {
 
     pub(super) fn agent_click(&mut self, host: &mut Host, target: Target, x: f32, y: f32, clicks: u32, shift: bool) {
         let hwnd = self.hwnd;
+        // List sizes belong to the panel, not the thread: they survive switching.
+        match target {
+            Target::AgentPastMore => return self.agent_past_limit += 20,
+            Target::AgentThreadsMore => return self.agent_threads_all = !self.agent_threads_all,
+            _ => {}
+        }
         let Some(page) = &mut self.agent else { return };
         if !matches!(target, Target::AgentPicker(_) | Target::AgentMenuItem(_)) {
             page.menu = None;
@@ -1284,8 +1327,13 @@ impl App {
             Target::AgentPast(i) => {
                 if let Some(sid) = page.past_view.get(i).cloned() {
                     let (name, cmd) = (page.name.clone(), page.cmd.clone());
+                    // The name it was listed under carries over.
+                    let title = page.remote_past.iter().flatten().find(|p| p.0 == sid).map(|p| p.1.clone()).filter(|t| !t.is_empty());
                     self.agent_to_background();
                     self.start_agent(name, cmd, Resume::Id(sid));
+                    if let (Some(t), Some(p)) = (title, self.agent.as_mut()) {
+                        p.title = Some(t);
+                    }
                 }
             }
             Target::AgentPastToggle => page.past_open = !page.past_open,
@@ -1830,9 +1878,14 @@ impl App {
         let t = self.theme.clone();
         self.gfx.fill(r, t.rail_bg);
         self.gfx.sketch_rect(r, t.border, 1.0, 160);
+        page.side_rect = r;
+        page.side_scroll = page.side_scroll.clamp(0.0, (page.side_h - r.h).max(0.0));
+        let hits_from = self.hits.len();
+        self.gfx.push_clip(r.inset(1.0, 1.0));
         let x = r.x + 16.0;
         let w = r.w - 32.0;
-        let mut y = r.y + 12.0;
+        let top = r.y + 12.0 - page.side_scroll;
+        let mut y = top;
         let section = |this: &mut App, label: &str, y: &mut f32| {
             this.gfx.text(label, Font::UiSmall, Rect::new(x, *y, w, 20.0), t.text_dim, Align::Left);
             *y += 22.0;
@@ -1862,10 +1915,15 @@ impl App {
             open_ids.extend(bg.session.iter().cloned());
             threads.push((i, bg.title.clone().unwrap_or_else(|| "New thread".into()), agent_title(&bg.name), dot(bg), bg.state == State::Working));
         }
+        const OPEN_SHOWN: usize = 5;
+        let hidden = if self.agent_threads_all { 0 } else { threads.len().saturating_sub(OPEN_SHOWN) };
+        let total_threads = threads.len();
+        // Keep the current thread and the busy ones visible when collapsed.
+        if hidden > 0 {
+            threads.sort_by_key(|th| (th.0 != usize::MAX, !th.4, th.3 != t.accent));
+            threads.truncate(OPEN_SHOWN);
+        }
         for (i, title, agent, color, working) in threads {
-            if y + 24.0 > r.bottom() - 120.0 {
-                break;
-            }
             let row = Rect::new(r.x + 6.0, y, r.w - 12.0, 24.0);
             let current = i == usize::MAX;
             let hot = self.hovered(row);
@@ -1898,6 +1956,10 @@ impl App {
             }
             y += 24.0;
         }
+        if hidden > 0 || (self.agent_threads_all && total_threads > OPEN_SHOWN) {
+            let label = if hidden > 0 { format!("{hidden} more") } else { "Show fewer".to_string() };
+            more_row(self, &label, Target::AgentThreadsMore, x, w, r, &mut y);
+        }
         y += 8.0;
         // Past threads: the agent's own list when it has one, else ours.
         let past: Vec<(String, String, String)> = match &page.remote_past {
@@ -1917,7 +1979,7 @@ impl App {
             self.hits.push((head, Target::AgentPastToggle));
             y += 24.0;
             if page.past_open {
-                for (k, (id, title, when)) in past.iter().take(8).enumerate() {
+                for (k, (id, title, when)) in past.iter().take(self.agent_past_limit).enumerate() {
                     let row = Rect::new(r.x + 6.0, y, r.w - 12.0, 22.0);
                     let hot = self.hovered(row);
                     if hot {
@@ -1930,6 +1992,10 @@ impl App {
                     page.past_view.push(id.clone());
                     self.hits.push((row, Target::AgentPast(k)));
                     y += 22.0;
+                }
+                if past.len() > self.agent_past_limit {
+                    let n = (past.len() - self.agent_past_limit).min(20);
+                    more_row(self, &format!("Show {n} more  ·  {} in all", past.len()), Target::AgentPastMore, x, w, r, &mut y);
                 }
             }
             y += 10.0;
@@ -2013,10 +2079,10 @@ impl App {
         }
 
         // Files the agent wrote.
-        if !page.edits.is_empty() && y + 84.0 < r.bottom() {
+        if !page.edits.is_empty() {
             section(self, "FILES CHANGED", &mut y);
             for (k, e) in page.edits.iter().enumerate() {
-                if y + 24.0 > r.bottom() - 60.0 {
+                if false {
                     break;
                 }
                 let row = Rect::new(r.x + 6.0, y, r.w - 12.0, 24.0);
@@ -2040,7 +2106,7 @@ impl App {
         }
 
         // Slash commands, folded by default (agents can list dozens).
-        if !page.commands.is_empty() && y + 30.0 < r.bottom() {
+        if !page.commands.is_empty() {
             let head = Rect::new(r.x + 6.0, y - 2.0, r.w - 12.0, 22.0);
             let hot = self.hovered(head);
             if hot {
@@ -2052,7 +2118,7 @@ impl App {
             y += 24.0;
             if page.commands_open {
                 for (i, (name, desc)) in page.commands.iter().enumerate() {
-                    if y + 22.0 > r.bottom() - 8.0 {
+                    if false {
                         break;
                     }
                     let row = Rect::new(r.x + 6.0, y, r.w - 12.0, 22.0);
@@ -2067,6 +2133,28 @@ impl App {
                     y += 22.0;
                 }
             }
+        }
+        // Scroll: remember the height, clip hits to the panel, thin bar.
+        page.side_h = y - top + 16.0;
+        self.gfx.pop_clip();
+        let clip = r.inset(1.0, 1.0);
+        let mut k = hits_from;
+        while k < self.hits.len() {
+            let h = self.hits[k].0;
+            let (x0, y0) = (h.x.max(clip.x), h.y.max(clip.y));
+            let (x1, y1) = (h.right().min(clip.right()), h.bottom().min(clip.bottom()));
+            if x1 <= x0 || y1 <= y0 {
+                self.hits.remove(k);
+            } else {
+                self.hits[k].0 = Rect::new(x0, y0, x1 - x0, y1 - y0);
+                k += 1;
+            }
+        }
+        if page.side_h > r.h {
+            let track = r.h - 16.0;
+            let bh = (track * r.h / page.side_h).max(24.0);
+            let by = r.y + 8.0 + (track - bh) * (page.side_scroll / (page.side_h - r.h)).clamp(0.0, 1.0);
+            self.gfx.fill(Rect::new(r.right() - 5.0, by, 2.0, bh), t.text_dim.alpha(0.5));
         }
     }
 
@@ -2424,28 +2512,28 @@ impl App {
     }
 
     /// Footer chip text while the agent page is closed.
-    pub(super) fn agent_chip(&self) -> Option<(String, Color)> {
-        // While the page is open its own panel shows every thread.
-        if self.agent_open {
-            return None;
-        }
+    /// Footer chip: always there (icon alone when no agent runs); accent
+    /// while the page is open or a thread is working / needs you.
+    pub(super) fn agent_chip(&self) -> (String, Color) {
+        let open = self.agent_open;
+        let idle = if open { self.theme.accent } else { self.theme.text_dim };
         let all: Vec<&AgentPage> = self.agent.iter().chain(self.agent_bg.iter()).collect();
-        let first = all.first()?;
+        let Some(first) = all.first() else { return (String::new(), idle) };
         let name = agent_title(&first.name);
         let needs = all.iter().filter(|p| p.needs_you()).count();
         let working = all.iter().filter(|p| p.state == State::Working).count();
         let stopped = all.iter().filter(|p| matches!(p.state, State::Failed(_) | State::NeedsAuth)).count();
-        Some(if needs > 0 {
-            (if needs == 1 { format!("■ {name} needs you") } else { format!("■ {needs} threads need you") }, self.theme.accent)
+        if needs > 0 {
+            (if needs == 1 { format!("{name} needs you") } else { format!("{needs} threads need you") }, self.theme.accent)
         } else if working > 0 {
-            (if working == 1 { format!("■ {name} working") } else { format!("■ {working} threads working") }, self.theme.accent)
+            (if working == 1 { format!("{name} working") } else { format!("{working} threads working") }, self.theme.accent)
         } else if stopped == all.len() {
-            (format!("■ {name} stopped"), self.theme.danger)
+            (format!("{name} stopped"), self.theme.danger)
         } else if all.len() > 1 {
-            (format!("■ {} threads", all.len()), self.theme.text_dim)
+            (format!("{} threads", all.len()), idle)
         } else {
-            (format!("■ {name}"), self.theme.text_dim)
-        })
+            (name, idle)
+        }
     }
 }
 
@@ -2614,6 +2702,32 @@ fn now_secs() -> u64 {
 fn last_thread(agent: &str, cwd: &Path) -> Option<String> {
     let cwd = cwd.to_string_lossy();
     load_threads().into_iter().filter(|r| r.0 == agent && r.1 == cwd).max_by_key(|r| r.4).map(|r| r.2)
+}
+
+/// A quiet "N more" row under a collapsed list.
+fn more_row(app: &mut App, label: &str, target: Target, x: f32, w: f32, r: Rect, y: &mut f32) {
+    let t = app.theme.clone();
+    let row = Rect::new(r.x + 6.0, *y, r.w - 12.0, 22.0);
+    let hot = app.hovered(row);
+    if hot {
+        app.gfx.fill(row, t.hover);
+    }
+    let icon = if label.starts_with("Show fewer") { Icon::ChevronUp } else { Icon::ChevronDown };
+    app.gfx.icon(icon, Rect::new(x, *y + 7.0, 8.0, 8.0), t.text_dim, 1.0);
+    app.gfx.text(label, Font::UiSmall, Rect::new(x + 14.0, *y, w - 14.0, 22.0), if hot { t.text_muted } else { t.text_dim }, Align::Left);
+    app.hits.push((row, target));
+    *y += 22.0;
+}
+
+/// A thread's name from a message: its first line, squeezed, ~60 chars.
+fn short_title(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let squeezed = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if squeezed.chars().count() > 60 {
+        squeezed.chars().take(59).collect::<String>() + "…"
+    } else {
+        squeezed
+    }
 }
 
 fn thread_title(agent: &str, cwd: &Path, sid: &str) -> Option<String> {

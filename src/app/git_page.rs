@@ -141,6 +141,26 @@ impl App {
         self.rail_open = false;
     }
 
+    pub(super) fn toggle_git(&mut self) {
+        if self.git.is_some() {
+            self.close_git();
+        } else {
+            self.open_git();
+        }
+    }
+
+    /// Footer chip: the branch (the page's, else the file's), accent while open.
+    pub(super) fn git_chip(&self) -> Option<(String, Color)> {
+        let open = self.git.is_some();
+        let branch = self
+            .git
+            .as_ref()
+            .and_then(|g| g.status.as_ref().map(|s| s.branch.clone()))
+            .filter(|b| !b.is_empty())
+            .or_else(|| self.doc().git_branch.as_ref().map(|(_, b)| b.clone()))?;
+        Some((branch, if open { self.theme.accent } else { self.theme.text_dim }))
+    }
+
     pub(super) fn close_git(&mut self) {
         self.git = None;
         if self.focus == Focus::Git {

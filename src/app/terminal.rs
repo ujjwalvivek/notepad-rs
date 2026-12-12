@@ -516,11 +516,10 @@ impl App {
         gfx.icon(Icon::Plus, Rect::new(plus.x + 6.0, plus.y + 6.0, 14.0, 14.0), if hot { t.text } else { t.text_muted }, 1.0);
         hits.push((plus, Target::TermNew));
 
-        // Body: the screen in a hand-drawn box on the darker surface.
+        // Body: the screen sits straight on the page, like the git and
+        // agent pages; no box, no second surface.
         let body = term_body(area);
-        let surface = t.rail_bg;
-        gfx.fill(body, surface);
-        gfx.sketch_rect(body, if focused { t.border_strong } else { t.border }, 1.0, 77);
+        let surface = t.editor_bg;
         let grid = Rect::new(body.x + PAD_X, body.y + PAD_Y, cols as f32 * gfx.adv, rows as f32 * gfx.term_h);
         self.term.grid = grid;
         let Some(s) = self.term.sessions.get(self.term.active) else {
@@ -531,7 +530,7 @@ impl App {
         let (adv, lh) = (gfx.adv, gfx.term_h);
         let first = s.first_visible();
         let sel = s.sel.map(|(a, b)| if a <= b { (a, b) } else { (b, a) });
-        gfx.push_clip(body.inset(1.0, 1.0));
+        gfx.push_clip(body);
         for r in 0..rows {
             let idx = first + r;
             let Some(line) = s.screen.any_line(idx) else { break };
@@ -729,8 +728,8 @@ fn fmt_ms(ms: u32) -> String {
 }
 
 const PAD_X: f32 = 14.0;
-/// Prompt-row tint: the same gap from both sides of the box.
-const TINT_INSET: f32 = 12.0;
+/// Prompt-row tint: spans the body edge to edge (the margin square sits on it).
+const TINT_INSET: f32 = 0.0;
 const PAD_Y: f32 = 10.0;
 
 fn term_body(area: Rect) -> Rect {

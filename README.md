@@ -80,6 +80,9 @@ when the page is closed, and frames from TUIs are drawn as crisp strokes.
   style keys in any syntax, URL passwords and random-looking strings are
   drawn as a fixed 8-dot chip (the length stays hidden too), so screen
   sharing an `.env` is safe.
+- **Pages, one way:** source control, terminal and agent each have a chip
+  at the front of the footer that is always there and toggles its page
+  (accent while open); their shortcuts toggle the same way.
 - **Lite git:** `Ctrl+Shift+G` (or the branch chip in the footer) opens
   source control in place of the text: stage / unstage, diffs, commit,
   branch switch / create, pull, push. Change bars in the gutter, status
@@ -88,7 +91,9 @@ when the page is closed, and frames from TUIs are drawn as crisp strokes.
   over the Agent Client Protocol. A composer with `@file` mentions and
   `/commands`, a session panel (activity, context use, plan, files
   changed), permission prompts, and Keep / Revert for every file the agent
-  wrote. Agents are command lines in `settings.ini`
+  wrote. Threads take their name from the agent or your first message;
+  long thread and past-thread lists fold behind "N more" and the panel
+  scrolls. Agents are command lines in `settings.ini`
   (`agent.claude = npx -y @agentclientprotocol/claude-agent-acp`,
   `agent.opencode = opencode acp`).
 - **Terminal:** `` Ctrl+` `` opens PowerShell 7 (or Windows PowerShell /
