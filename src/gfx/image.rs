@@ -1,5 +1,6 @@
 //! Local images for the markdown preview: decoded once per file with WIC
-//! (PNG, JPEG, GIF, BMP, TIFF...), device bitmaps rebuilt after device loss.
+//! (PNG, JPEG, GIF, BMP, TIFF...) into memory, so the file isn't kept open;
+//! device bitmaps are rebuilt after device loss.
 //! Only touched when a preview contains an image, so startup stays COM-free.
 
 use std::collections::HashMap;
@@ -17,7 +18,8 @@ const MAX_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SIDE: u32 = 8192;
 
 pub(super) struct Img {
-    source: IWICFormatConverter,
+    /// Pixels copied into memory (the file is released right after decode).
+    source: IWICBitmap,
     w: u32,
     h: u32,
     bitmap: Option<(u64, ID2D1Bitmap)>,
@@ -51,7 +53,10 @@ impl Images {
             }
             let conv = wic.CreateFormatConverter().ok()?;
             conv.Initialize(&frame, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut).ok()?;
-            Some(Img { source: conv, w, h, bitmap: None })
+            // Copy the pixels so the decoder (and its file handle) can go:
+            // previewed images must never be locked against editing.
+            let pixels = wic.CreateBitmapFromSource(&conv, WICBitmapCacheOnLoad).ok()?;
+            Some(Img { source: pixels, w, h, bitmap: None })
         }
     }
 }

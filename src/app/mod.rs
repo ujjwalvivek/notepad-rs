@@ -94,6 +94,8 @@ pub enum Target {
     /// The markdown preview pane, and its close button.
     Preview,
     PreviewClose,
+    /// A link in the markdown preview (index into `preview_links`).
+    PreviewLink(usize),
     CmdPill,
     RailPanel,
     RailPin,
@@ -250,6 +252,7 @@ pub struct App {
     tree_rows: Vec<folder::TreeRow>,
     tree_scroll: f32,
     pub rail_filter: TextInput,
+    preview_links: Vec<String>,
     title_cache: String,
     first_frame: bool,
     hwnd: HWND,
@@ -363,6 +366,7 @@ impl App {
             tree_rows: Vec::new(),
             tree_scroll: 0.0,
             rail_filter: TextInput::new("Filter files"),
+            preview_links: Vec::new(),
             title_cache: String::new(),
             first_frame: false,
             hwnd,
@@ -964,6 +968,30 @@ impl App {
         true
     }
 
+    /// Follow a link clicked in the preview: local files open in the
+    /// editor; web links open in the default browser.
+    pub(super) fn open_link(&mut self, url: &str) {
+        let url = url.trim();
+        if url.is_empty() || url.starts_with('#') {
+            return;
+        }
+        if ["http://", "https://", "mailto:"].iter().any(|p| url.starts_with(p)) {
+            let _ = std::process::Command::new("explorer").arg(url).spawn();
+            return;
+        }
+        let path_part = url.split(['#', '?']).next().unwrap_or("").replace("%20", " ").replace('/', "\\");
+        let base = self.doc().path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
+        let target = if Path::new(&path_part).is_absolute() { PathBuf::from(&path_part) } else { base.join(&path_part) };
+        if target.is_file() {
+            self.open_path(&target);
+            self.focus = Focus::Editor;
+        } else if target.is_dir() {
+            let _ = std::process::Command::new("explorer").arg(&target).spawn();
+        } else {
+            self.set_status(format!("Not found: {}", target.display()));
+        }
+    }
+
     pub(super) fn preview_active(&self) -> bool {
         self.md_preview && self.split.is_none() && self.docs[self.active].editor.lang.id == "markdown"
     }
@@ -985,7 +1013,12 @@ impl App {
         let frac = (ed.display_index(ed.scroll.line) as f32 / span as f32).clamp(0.0, 1.0);
         let cache = self.md_cache.as_ref().unwrap();
         let scroll = frac * (cache.total_height() - rect.h).max(0.0);
-        cache.paint(&self.gfx, &self.theme, rect, scroll);
+        let links = cache.paint(&self.gfx, &self.theme, rect, scroll);
+        self.preview_links.clear();
+        for (r, url) in links {
+            self.hits.push((r, Target::PreviewLink(self.preview_links.len())));
+            self.preview_links.push(url);
+        }
     }
 
     /// Rail filter: open first match (open files, then folder files).
@@ -1169,9 +1202,9 @@ impl App {
     fn paint_other_pane(&mut self) {
         let Some((rect, divider)) = self.pane_rects().1 else { return };
         if self.preview_active() {
+            self.hits.push((rect, Target::Preview));
             self.paint_preview(rect);
             self.gfx.fill(Rect::new(rect.x - 1.0, rect.y, 1.0, rect.h), self.theme.border);
-            self.hits.push((rect, Target::Preview));
             self.hits.push((divider, Target::Divider));
             return;
         }
@@ -1883,6 +1916,7 @@ impl App {
             },
             Some(Target::FindInput | Target::ReplaceInput | Target::BarInput | Target::OtherPane) => Cursor::IBeam,
             Some(Target::Divider) => Cursor::SizeWE,
+            Some(Target::PreviewLink(_)) => Cursor::Hand,
             _ => Cursor::Arrow,
         }
     }

@@ -445,6 +445,11 @@ impl App {
             (Target::PreviewToggle, Button::Left) => self.exec(host, Command::ToggleMarkdownPreview),
             (Target::PreviewClose, Button::Left) => self.md_preview = false,
             (Target::Preview, _) => {}
+            (Target::PreviewLink(i), Button::Left) => {
+                if let Some(url) = self.preview_links.get(i).cloned() {
+                    self.open_link(&url);
+                }
+            }
             (Target::TreeRow(k), Button::Left) => {
                 if let Some(row) = self.tree_rows.get(k).cloned() {
                     if row.is_dir {

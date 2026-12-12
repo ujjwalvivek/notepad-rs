@@ -89,6 +89,7 @@ pub enum Cursor {
     Arrow,
     IBeam,
     SizeWE,
+    Hand,
 }
 
 pub trait Handler: Any {
@@ -601,6 +602,7 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                 Cursor::Arrow => IDC_ARROW,
                 Cursor::IBeam => IDC_IBEAM,
                 Cursor::SizeWE => IDC_SIZEWE,
+                Cursor::Hand => IDC_HAND,
             };
             SetCursor(LoadCursorW(None, id).ok());
             LRESULT(1)

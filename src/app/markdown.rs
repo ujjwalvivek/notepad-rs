@@ -40,12 +40,12 @@ struct Laid {
     image: Option<(std::path::PathBuf, f32)>,
     table: Option<TableLaid>,
     /// Link ranges (UTF-16) that get a hand-drawn underline.
-    links: Vec<(u32, u32)>,
+    links: Vec<(u32, u32, String)>,
 }
 
 struct TableLaid {
     cols: Vec<f32>,
-    rows: Vec<(f32, Vec<(IDWriteTextLayout, Vec<(u32, u32)>)>)>,
+    rows: Vec<(f32, Vec<(IDWriteTextLayout, Vec<(u32, u32, String)>)>)>,
     header: bool,
 }
 
@@ -208,6 +208,13 @@ fn image_of(line: &str) -> Option<Kind> {
 
 /// Strip inline markup; return plain text + styled UTF-16 ranges.
 fn inline(src: &str) -> (String, Vec<(u32, u32, Style)>) {
+    let (plain, spans, _) = inline_full(src);
+    (plain, spans)
+}
+
+/// Like `inline`, plus each link's target (in the order of its Link spans).
+fn inline_full(src: &str) -> (String, Vec<(u32, u32, Style)>, Vec<String>) {
+    let mut urls = Vec::new();
     let chars: Vec<char> = src.chars().collect();
     let mut out = String::new();
     let mut spans = Vec::new();
@@ -240,7 +247,8 @@ fn inline(src: &str) -> (String, Vec<(u32, u32, Style)>) {
             if rest.starts_with(delim) {
                 if let Some(end) = rest[2..].find(delim).filter(|e| *e > 0) {
                     let inner = &rest[2..2 + end];
-                    let (plain, inner_spans) = inline(inner);
+                    let (plain, inner_spans, inner_urls) = inline_full(inner);
+                    urls.extend(inner_urls);
                     let start = u16len(&out);
                     out.push_str(&plain);
                     spans.push((start, u16len(&plain), Style::Bold));
@@ -275,6 +283,8 @@ fn inline(src: &str) -> (String, Vec<(u32, u32, Style)>) {
                     let start = u16len(&out);
                     out.push_str(label);
                     spans.push((start, u16len(label), Style::Link));
+                    let target = &rest[close + 2..close + end];
+                    urls.push(target.split_whitespace().next().unwrap_or("").trim_matches(['<', '>']).to_string());
                     i += rest[..close + end + 1].chars().count();
                     continue;
                 }
@@ -283,7 +293,7 @@ fn inline(src: &str) -> (String, Vec<(u32, u32, Style)>) {
         out.push(c);
         i += 1;
     }
-    (out, spans)
+    (out, spans, urls)
 }
 
 fn range(start: u32, len: u32) -> DWRITE_TEXT_RANGE {
@@ -291,8 +301,8 @@ fn range(start: u32, len: u32) -> DWRITE_TEXT_RANGE {
 }
 
 /// Links: ink text with a hand-drawn accent underline (not the browser look).
-fn underline_links(gfx: &Gfx, theme: &Theme, layout: &IDWriteTextLayout, links: &[(u32, u32)], x: f32, y: f32) {
-    for (start, len) in links {
+fn underline_links(gfx: &Gfx, theme: &Theme, layout: &IDWriteTextLayout, links: &[(u32, u32, String)], x: f32, y: f32, out: &mut Vec<(Rect, String)>) {
+    for (start, len, url) in links {
         let mut buf = [DWRITE_HIT_TEST_METRICS::default(); 8];
         let mut count = 0u32;
         unsafe {
@@ -303,13 +313,15 @@ fn underline_links(gfx: &Gfx, theme: &Theme, layout: &IDWriteTextLayout, links: 
         for m in buf.iter().take(count as usize) {
             let base = y + m.top + m.height - 1.5;
             gfx.sketch_line(x + m.left, x + m.left + m.width, base, theme.accent.alpha(0.65), 1.2, *start + m.top as u32);
+            out.push((Rect::new(x + m.left, y + m.top, m.width, m.height), url.clone()));
         }
     }
 }
 
 /// One inline-styled, wrapped text run (table cells).
-fn styled(gfx: &Gfx, theme: &Theme, src: &str, width: f32, bold: bool) -> (IDWriteTextLayout, Vec<(u32, u32)>, f32) {
-    let (plain, spans) = inline(src);
+fn styled(gfx: &Gfx, theme: &Theme, src: &str, width: f32, bold: bool) -> (IDWriteTextLayout, Vec<(u32, u32, String)>, f32) {
+    let (plain, spans, urls) = inline_full(src);
+    let mut urls = urls.into_iter();
     let u = utf16(&plain);
     let n = (u.len() as u32).max(1);
     let layout = gfx.layout(&u, Font::Ui, width.max(20.0), true);
@@ -343,7 +355,7 @@ fn styled(gfx: &Gfx, theme: &Theme, src: &str, width: f32, bold: bool) -> (IDWri
             Style::Code => gfx.set_color(&layout, *s, *l, theme.token(crate::text::syntax::Token::String)),
             Style::Link => {
                 gfx.set_color(&layout, *s, *l, theme.text);
-                links.push((*s, *l));
+                links.push((*s, *l, urls.next().unwrap_or_default()));
             }
             _ => {}
         }
@@ -373,7 +385,7 @@ fn layout_table(gfx: &Gfx, theme: &Theme, rows: &[Vec<String>], header: bool, wi
         .map(|(ri, row)| {
             let bold = header && ri == 0;
             let mut h = 0.0f32;
-            let cells: Vec<(IDWriteTextLayout, Vec<(u32, u32)>)> = (0..ncols)
+            let cells: Vec<(IDWriteTextLayout, Vec<(u32, u32, String)>)> = (0..ncols)
                 .map(|c| {
                     let (l, links, ch) = styled(gfx, theme, row.get(c).map(String::as_str).unwrap_or(""), cols[c] - 16.0, bold);
                     h = h.max(ch);
@@ -432,7 +444,7 @@ impl Cache {
                 unsafe {
                     let _ = layout.SetFontSize(13.5, range(0, n));
                 }
-                blocks.push(Laid { kind: Kind::Para, layout: Some(layout), top: y, height: 20.0, indent, image: None, table: None, links: vec![(0, n)] });
+                blocks.push(Laid { kind: Kind::Para, layout: Some(layout), top: y, height: 20.0, indent, image: None, table: None, links: vec![(0, n, src.clone())] });
                 y += 20.0 + margin_bottom;
                 continue;
             }
@@ -441,7 +453,8 @@ impl Cache {
                 y += 1.0 + margin_bottom;
                 continue;
             }
-            let (plain, spans) = if kind == Kind::Code { (src.clone(), Vec::new()) } else { inline(&src) };
+            let (plain, spans, urls) = if kind == Kind::Code { (src.clone(), Vec::new(), Vec::new()) } else { inline_full(&src) };
+            let mut urls = urls.into_iter();
             if plain.trim().is_empty() && kind != Kind::Code {
                 y -= margin_top;
                 continue;
@@ -500,7 +513,7 @@ impl Cache {
                     Style::Code => gfx.set_color(&layout, s, l, theme.token(crate::text::syntax::Token::String)),
                     Style::Link => {
                         gfx.set_color(&layout, s, l, theme.text);
-                        links.push((s, l));
+                        links.push((s, l, urls.next().unwrap_or_default()));
                     }
                     _ => {}
                 }
@@ -525,7 +538,9 @@ impl Cache {
         self.total_h
     }
 
-    pub fn paint(&self, gfx: &Gfx, theme: &Theme, r: Rect, scroll: f32) {
+    /// Paint; returns the visible links (rect, target) for click handling.
+    pub fn paint(&self, gfx: &Gfx, theme: &Theme, r: Rect, scroll: f32) -> Vec<(Rect, String)> {
+        let mut link_rects = Vec::new();
         let x0 = r.x + 28.0;
         let y0 = r.y + 20.0 - scroll;
         gfx.push_clip(r);
@@ -551,7 +566,7 @@ impl Cache {
                             let mut cx = x0;
                             for (ci, (cell, links)) in cells.iter().enumerate() {
                                 gfx.draw_layout(cell, cx + 8.0, ry + 5.0, theme.editor_fg);
-                                underline_links(gfx, theme, cell, links, cx + 8.0, ry + 5.0);
+                                underline_links(gfx, theme, cell, links, cx + 8.0, ry + 5.0, &mut link_rects);
                                 cx += tb.cols.get(ci).copied().unwrap_or(0.0);
                             }
                             ry += rh;
@@ -578,10 +593,12 @@ impl Cache {
                 let pad = if b.kind == Kind::Code { 10.0 } else { 0.0 };
                 let lx = x + pad - if b.kind == Kind::Code { 2.0 } else { 0.0 };
                 gfx.draw_layout(layout, lx, y + pad / 2.0, theme.editor_fg);
-                underline_links(gfx, theme, layout, &b.links, lx, y + pad / 2.0);
+                underline_links(gfx, theme, layout, &b.links, lx, y + pad / 2.0, &mut link_rects);
             }
         }
         gfx.pop_clip();
+        link_rects.retain(|(lr, _)| lr.bottom() > r.y && lr.y < r.bottom());
+        link_rects
     }
 }
 
@@ -631,6 +648,8 @@ mod tests {
         assert!(spans.contains(&(2, 1, Style::Bold)));
         assert!(spans.contains(&(4, 1, Style::Code)));
         assert!(spans.contains(&(6, 1, Style::Link)));
+        let (_, _, urls) = inline_full("see [a](docs/x.md) and **[b](https://e.com \"t\")**");
+        assert_eq!(urls, vec!["docs/x.md".to_string(), "https://e.com".to_string()]);
         assert!(spans.contains(&(8, 1, Style::Italic)));
     }
 }
