@@ -1038,8 +1038,12 @@ impl Editor {
             }
         }
         let h = scopes.len() as f32 * line_h;
-        // Opaque from the window top: no text shows above the pinned rows.
-        gfx.fill(Rect::new(rect.x, full.y, rect.w - SCROLLBAR_W, rect.y - full.y + h), theme.editor_bg);
+        let w = rect.w - SCROLLBAR_W;
+        // Opaque from the window top (no text above the pinned rows), then
+        // the rows sit on a recessed shelf in the rail's tone.
+        gfx.fill(Rect::new(rect.x, full.y, w, rect.y - full.y), theme.editor_bg);
+        let shelf = theme.rail_bg;
+        gfx.fill(Rect::new(rect.x, rect.y, w, h), shelf);
         let num_right = rect.x + self.view.gutter_w - 18.0 - 8.0;
         for (k, s) in scopes.iter().enumerate() {
             let y = rect.y + k as f32 * line_h;
@@ -1055,10 +1059,12 @@ impl Editor {
             self.paint_secret_masks(gfx, theme, &RowInfo { line: s.line, y, h: line_h }, origin_x);
             self.view.sticky.push((row, s.line));
         }
-        // Hairline + soft shadow under the pinned block.
-        gfx.fill(Rect::new(rect.x, rect.y + h - 1.0, rect.w - SCROLLBAR_W, 1.0), theme.border_strong);
-        for i in 0..4 {
-            gfx.fill(Rect::new(rect.x, rect.y + h + i as f32, rect.w - SCROLLBAR_W, 1.0), theme.shadow.alpha(0.18 - i as f32 * 0.04));
+        // No edge line: the shelf melts into the page over a few pixels,
+        // so text scrolls *under* it instead of being cut off.
+        const FADE: usize = 14;
+        for i in 0..FADE {
+            let t = 1.0 - i as f32 / FADE as f32;
+            gfx.fill(Rect::new(rect.x, rect.y + h + i as f32, w, 1.0), shelf.alpha(0.92 * t * t));
         }
     }
 
