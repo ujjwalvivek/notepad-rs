@@ -164,3 +164,7 @@ tree-sitter grammars are C). Deploy by copying `target\release\notepad-rs.exe`
 to `%LOCALAPPDATA%\Programs\Notepad\` (close the running one first).
 
 Architecture and the decisions behind it: [docs/design.md](docs/design.md).
+
+## License
+
+MIT. See [LICENSE](LICENSE).

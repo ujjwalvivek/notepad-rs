@@ -51,7 +51,7 @@ jobs:
           New-Item -ItemType Directory -Force dist, "dist\$name" | Out-Null
           Copy-Item target\release\notepad-rs.exe "dist\$name.exe"
           Copy-Item target\release\notepad-rs.exe "dist\$name\notepad-rs.exe"
-          Copy-Item README.md, scripts\redirect-notepad.ps1 "dist\$name\"
+          Copy-Item README.md, LICENSE, scripts\redirect-notepad.ps1 "dist\$name\"
           Compress-Archive -Path "dist\$name\*" -DestinationPath "dist\$name.zip"
           Get-ChildItem dist -File | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name } | Set-Content dist\SHA256SUMS.txt
           $notes = ".github\release-notes\$env:TAG.md"
