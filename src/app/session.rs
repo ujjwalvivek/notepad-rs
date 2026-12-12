@@ -39,11 +39,13 @@ pub struct Settings {
     pub rail_pinned: bool,
     /// Hide token-like values behind dots (click in or use the gutter eye).
     pub mask_secrets: bool,
+    /// Pin enclosing functions / sections at the top while scrolling.
+    pub sticky_scroll: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { font_size: 13.0, theme: ThemeName::Dark, wrap: true, show_whitespace: false, restore_session: true, rail_pinned: false, mask_secrets: true }
+        Self { font_size: 13.0, theme: ThemeName::Dark, wrap: true, show_whitespace: false, restore_session: true, rail_pinned: false, mask_secrets: true, sticky_scroll: true }
     }
 }
 
@@ -79,6 +81,7 @@ impl Settings {
                 }
                 "theme" => s.theme = ThemeName::parse(v).unwrap_or(s.theme),
                 "mask_secrets" => s.mask_secrets = parse_bool(v).unwrap_or(s.mask_secrets),
+                "sticky_scroll" => s.sticky_scroll = parse_bool(v).unwrap_or(s.sticky_scroll),
                 "word_wrap" => s.wrap = parse_bool(v).unwrap_or(s.wrap),
                 "show_whitespace" => s.show_whitespace = parse_bool(v).unwrap_or(s.show_whitespace),
                 "restore_session" => s.restore_session = parse_bool(v).unwrap_or(s.restore_session),
@@ -112,14 +115,18 @@ impl Settings {
              rail = {}\n\
              \n\
              # Hide secrets (API keys, tokens, passwords) behind dots until you click in.\n\
-             mask_secrets = {}\n",
+             mask_secrets = {}\n\
+             \n\
+             # Keep the enclosing function / class / section pinned at the top while scrolling.\n\
+             sticky_scroll = {}\n",
             self.font_size,
             self.theme.as_str(),
             self.wrap,
             self.show_whitespace,
             self.restore_session,
             if self.rail_pinned { "pinned" } else { "auto" },
-            self.mask_secrets
+            self.mask_secrets,
+            self.sticky_scroll
         )
     }
 
@@ -482,7 +489,7 @@ mod tests {
 
     #[test]
     fn settings_roundtrip() {
-        let s = Settings { font_size: 15.0, theme: ThemeName::Rose, wrap: false, show_whitespace: true, restore_session: false, rail_pinned: true, mask_secrets: false };
+        let s = Settings { font_size: 15.0, theme: ThemeName::Rose, wrap: false, show_whitespace: true, restore_session: false, rail_pinned: true, mask_secrets: false, sticky_scroll: false };
         assert_eq!(Settings::parse(&s.to_text()), s);
     }
 

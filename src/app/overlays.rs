@@ -46,6 +46,7 @@ pub const MENU_BAR: &[(&str, &[Option<Command>])] = &[
             Some(FindNext),
             Some(FindPrev),
             Some(GotoLine),
+            Some(GotoSymbol),
             None,
             Some(FormatJson),
             Some(MinifyJson),
@@ -88,6 +89,7 @@ pub const MENU_BAR: &[(&str, &[Option<Command>])] = &[
             Some(ToggleWhitespace),
             Some(ToggleMarkdownPreview),
             Some(ToggleSecrets),
+            Some(ToggleSticky),
             Some(ToggleFollow),
             None,
             Some(SetTheme(ThemeName::Dark)),
@@ -129,6 +131,7 @@ impl App {
             ToggleRestoreSession => self.settings.restore_session,
             SetTheme(name) => self.settings.theme == name,
             ToggleSecrets => self.settings.mask_secrets,
+            ToggleSticky => self.settings.sticky_scroll,
             ToggleFollow => self.docs[self.active].follow,
             _ => false,
         };

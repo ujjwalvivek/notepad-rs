@@ -20,6 +20,8 @@ pub enum BarItem {
     Recent(PathBuf),
     Cmd(usize),
     Goto(usize, usize),
+    /// A definition in the active document.
+    Symbol(crate::text::outline::Symbol),
     Find(String),
     FindInFolder(String),
     /// A typed or pasted path, maybe with :line[:col].
@@ -33,6 +35,8 @@ pub struct CommandBar {
     pub items: Vec<BarItem>,
     pub selected: usize,
     pub scroll: usize,
+    /// The active document's outline, built once when `@` is first typed.
+    symbols: Option<Vec<crate::text::outline::Symbol>>,
 }
 
 const ROWS: usize = 11;
@@ -44,9 +48,9 @@ fn parent_name(p: &Path) -> String {
 
 impl App {
     pub(super) fn open_bar(&mut self, prefix: &str) {
-        let mut input = TextInput::new("Search open files     >  commands     :  line     /  find     #  in folder");
+        let mut input = TextInput::new("Search open files     >  commands     @  symbol     :  line     /  find     #  in folder");
         input.set(prefix);
-        self.bar = Some(CommandBar { input, items: Vec::new(), selected: 0, scroll: 0 });
+        self.bar = Some(CommandBar { input, items: Vec::new(), selected: 0, scroll: 0, symbols: None });
         self.focus = Focus::Bar;
         self.menu = None;
         self.rail_open = false;
@@ -63,7 +67,23 @@ impl App {
     pub(super) fn refilter_bar(&mut self) {
         let Some(bar) = &self.bar else { return };
         let q = bar.input.text();
-        let items: Vec<BarItem> = if let Some(rest) = q.strip_prefix('>') {
+        if q.starts_with('@') && bar.symbols.is_none() {
+            let symbols = self.docs[self.active].editor.outline();
+            self.bar.as_mut().unwrap().symbols = Some(symbols);
+        }
+        let bar = self.bar.as_ref().unwrap();
+        let items: Vec<BarItem> = if let Some(rest) = q.strip_prefix('@') {
+            let symbols = bar.symbols.as_deref().unwrap_or(&[]);
+            let query = rest.trim();
+            if query.is_empty() {
+                symbols.iter().cloned().map(BarItem::Symbol).collect()
+            } else {
+                let mut scored: Vec<(i32, usize)> =
+                    symbols.iter().enumerate().filter_map(|(i, s)| fuzzy_score(query, &s.name).map(|sc| (sc, i))).collect();
+                scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+                scored.into_iter().map(|(_, i)| BarItem::Symbol(symbols[i].clone())).collect()
+            }
+        } else if let Some(rest) = q.strip_prefix('>') {
             let mut scored: Vec<(i32, usize)> = commands::COMMANDS
                 .iter()
                 .enumerate()
@@ -141,6 +161,11 @@ impl App {
             }
             BarItem::Cmd(i) => self.exec(host, commands::COMMANDS[i].cmd),
             BarItem::Goto(line, col) => self.goto(line, col),
+            BarItem::Symbol(sym) => {
+                // Land on the name, not the indentation.
+                let col = self.docs[self.active].editor.buffer.line_text(sym.line).chars().take_while(|c| c.is_whitespace()).count();
+                self.goto(sym.line + 1, col + 1);
+            }
             BarItem::OpenPath(path, line, col) => {
                 if self.open_path(&path) {
                     if let Some(line) = line {
@@ -226,6 +251,7 @@ impl App {
 
         let bar = self.bar.as_ref().unwrap();
         let (scroll, selected, items) = (bar.scroll, bar.selected, bar.items.clone());
+        let bar_query_empty = bar.input.text().trim_start_matches('@').trim().is_empty();
         for (k, item) in items.iter().enumerate().skip(scroll).take(ROWS) {
             let ry = y + 52.0 + (k - scroll) as f32 * ROW_H;
             let r = Rect::new(x + 4.0, ry, pw - 8.0, ROW_H);
@@ -257,6 +283,17 @@ impl App {
                     let info = &commands::COMMANDS[*i];
                     self.gfx.text(info.label, Font::Ui, label_r, t.text, Align::Left);
                     self.gfx.text(&commands::key_hint(info.cmd), Font::UiSmall, right_r, t.text_dim, Align::Right);
+                }
+                BarItem::Symbol(sym) => {
+                    // Kind tag, then the name indented by nesting depth.
+                    let indent = if bar_query_empty { sym.depth.min(6) as f32 * 14.0 } else { 0.0 };
+                    let tag_w = self.gfx.measure(sym.kind, Font::UiSmall) + 10.0;
+                    let tag = Rect::new(label_r.x + indent, label_r.y + (label_r.h - 18.0) / 2.0, tag_w, 18.0);
+                    self.gfx.sketch_rect(tag, t.border_strong, 1.0, 90);
+                    self.gfx.text(sym.kind, Font::UiSmall, tag, t.accent, Align::Center);
+                    let name_r = Rect::new(tag.right() + 8.0, label_r.y, (label_r.right() - tag.right() - 8.0).max(0.0), label_r.h);
+                    self.gfx.text(&sym.name, Font::Ui, name_r, t.text, Align::Left);
+                    self.gfx.text(&format!(":{}", sym.line + 1), Font::UiSmall, right_r, t.text_dim, Align::Right);
                 }
                 BarItem::Goto(l, c) => {
                     self.gfx.icon(Icon::ArrowDown, icon_r, t.text_muted, 0.9);

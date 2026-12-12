@@ -1256,6 +1256,7 @@ impl App {
         }
         let opts = PaintOpts { focused: false, caret_on: false, show_whitespace: self.settings.show_whitespace, mouse: self.mouse };
         let mask = self.settings.mask_secrets;
+        let sticky = self.settings.sticky_scroll;
         let other_welcome = self.split.as_ref().and_then(|s| self.docs.iter().find(|d| d.id == s.other)).map(|d| d.welcome).unwrap_or(false);
         if other_welcome {
             self.paint_welcome(rect, false);
@@ -1264,6 +1265,7 @@ impl App {
                 ed.layout_view(gfx, rect);
                 ed.view.bleed = (HEADER_H, FOOTER_H);
                 ed.mask_secrets = mask;
+                ed.sticky_scroll = sticky;
                 ed.paint(gfx, theme, &opts);
             });
         }
@@ -1311,7 +1313,7 @@ impl App {
                     | DuplicateLine | DeleteLine | MoveLineUp | MoveLineDown | Indent | Outdent | UpperCase | LowerCase
                     | TrimTrailing | SelectLine | SelectNextOccurrence | SelectAllOccurrences | AddCaretAbove | AddCaretBelow
                     | ToggleWrap | Fold | Unfold | FoldAll | UnfoldAll | ToggleBookmark | SetLanguage(_) | SetEol(_)
-                    | SetEncoding(_) | SetIndent(..) | FormatJson | MinifyJson | InsertDateTime | ToggleFollow
+                    | SetEncoding(_) | SetIndent(..) | GotoSymbol | FormatJson | MinifyJson | InsertDateTime | ToggleFollow
             )
         {
             return;
@@ -1542,6 +1544,11 @@ impl App {
                 self.invalidate_views();
                 self.settings.save();
             }
+            ToggleSticky => {
+                self.settings.sticky_scroll = !self.settings.sticky_scroll;
+                self.settings.save();
+            }
+            GotoSymbol => self.open_bar("@"),
             ToggleSecrets => {
                 self.settings.mask_secrets = !self.settings.mask_secrets;
                 self.settings.save();
@@ -1935,6 +1942,7 @@ impl App {
             self.paint_welcome(er, true);
         } else {
             self.docs[i].editor.mask_secrets = self.settings.mask_secrets;
+            self.docs[i].editor.sticky_scroll = self.settings.sticky_scroll;
             self.docs[i].editor.paint(&self.gfx, &self.theme, &opts);
             self.hits.push((er, Target::Editor));
         }

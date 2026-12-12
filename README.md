@@ -27,8 +27,11 @@ everything else one gesture away.
 - **Rail on demand.** Rest the pointer on the left edge and the explorer
   slides in: open files and the open folder in one view, with a filter box.
   `Ctrl+B` pins it. Drag to reorder, drag onto the page to split.
-- **One command bar.** `Ctrl+K`: type a file name, `>` for commands, `:42`
-  to jump to a line, `/text` to find, `#text` to search the whole folder.
+- **One command bar.** `Ctrl+K`: type a file name, `>` for commands, `@` for
+  a symbol in this file, `:42` to jump to a line, `/text` to find, `#text`
+  to search the whole folder.
+- **Sticky scroll.** The function, class or Markdown section you're inside
+  stays pinned at the top; click a pinned line to jump to it.
 - **Alt still works.** Tap `Alt` and the breadcrumb turns into the classic
   File / Edit / Selection / View menus.
 - **No OS dialogs.** Open, Save As and Open Folder are drawn in the editor,
@@ -69,7 +72,8 @@ everything else one gesture away.
 - **Secrets stay secret:** known token formats (GitHub, OpenAI, Anthropic,
   AWS, Slack, Stripe, JWTs...), values of `password` / `token` / `api_key`
   style keys in any syntax, URL passwords and random-looking strings are
-  drawn as dots, so screen sharing an `.env` is safe.
+  drawn as a fixed 8-dot chip (the length stays hidden too), so screen
+  sharing an `.env` is safe.
 - **Logs:** `follow` in the footer (or *Follow File*) tails a growing file
   like `tail -f`; errors and warnings are colored.
 - **Small comforts:** *Format / Minify JSON*; `F5` inserts the time and
@@ -81,8 +85,8 @@ everything else one gesture away.
 
 | | |
 | --- | --- |
-| Anywhere | `Ctrl+K` / `Ctrl+P` go to file · `Ctrl+Shift+P` commands · `Ctrl+B` pin rail · `Alt` menu · `Ctrl+,` settings |
-| Files | `Ctrl+N` new · `Ctrl+O` open · `Ctrl+Shift+O` open folder · `Ctrl+S` save · `Ctrl+Shift+S` save as · `Ctrl+W` close · `Ctrl+Shift+T` reopen closed · `Ctrl+Tab` next |
+| Anywhere | `Ctrl+K` / `Ctrl+P` go to file · `Ctrl+Shift+O` go to symbol · `Ctrl+Shift+P` commands · `Ctrl+B` pin rail · `Alt` menu · `Ctrl+,` settings |
+| Files | `Ctrl+N` new · `Ctrl+O` open · `Ctrl+S` save · `Ctrl+Shift+S` save as · `Ctrl+W` close · `Ctrl+Shift+T` reopen closed · `Ctrl+Tab` next |
 | Find | `Ctrl+F` find · `Ctrl+H` replace · `F3` / `Shift+F3` next/prev · `Alt+C/W/R` case/word/regex · `Ctrl+G` go to line |
 | Multi-cursor | `Ctrl+D` next occurrence · `Ctrl+Shift+L` all occurrences · `Ctrl+Alt+↑/↓` add caret · `Esc` single caret |
 | Lines | `Alt+↑/↓` move · `Ctrl+Shift+D` duplicate · `Ctrl+Shift+K` delete · `Ctrl+L` select · `Ctrl+/` comment |
@@ -91,7 +95,7 @@ everything else one gesture away.
 
 Settings live in `settings.ini` (`Ctrl+,` opens it in a tab; saving applies
 it): font size, theme (`dark`, `light`, `rose`), wrap, whitespace, session
-restore, rail, secret masking.
+restore, rail, secret masking, sticky scroll.
 
 ### Replace Windows Notepad everywhere
 

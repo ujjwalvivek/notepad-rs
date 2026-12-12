@@ -275,6 +275,12 @@ impl Syntax {
         Some(s)
     }
 
+    /// The current tree for `rope` (reparsed if edits made it stale).
+    pub fn tree(&mut self, rope: &Rope) -> Option<&Tree> {
+        self.reparse(rope);
+        self.tree.as_ref()
+    }
+
     fn reparse(&mut self, rope: &Rope) {
         if !self.stale {
             return;

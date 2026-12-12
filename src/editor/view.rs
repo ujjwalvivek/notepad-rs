@@ -98,6 +98,8 @@ pub enum Zone {
     Bookmark(usize),
     LineNumber(usize),
     Fold(usize),
+    /// A sticky-scroll header (jump to that line).
+    Sticky(usize),
     ScrollThumb,
     ScrollTrack,
     Outside,
@@ -120,6 +122,8 @@ pub struct ViewState {
     /// Extra paint area above / below the viewport (text flows under the
     /// floating header and footer chips).
     pub bleed: (f32, f32),
+    /// Sticky-scroll header rows drawn last frame: (row rect, line).
+    pub sticky: Vec<(Rect, usize)>,
 }
 
 impl ViewState {
@@ -429,6 +433,9 @@ impl Editor {
         if v.track.contains(x, y) {
             return if v.thumb.contains(x, y) { Zone::ScrollThumb } else { Zone::ScrollTrack };
         }
+        if let Some((_, line)) = v.sticky.iter().find(|(r, _)| r.contains(x, y)) {
+            return Zone::Sticky(*line);
+        }
         if x < v.text_x {
             let line = v.rows.iter().find(|r| y >= r.y && y < r.y + r.h).map(|r| r.line);
             let Some(line) = line else { return Zone::Text };
@@ -643,6 +650,15 @@ impl Editor {
             }
             Zone::Bookmark(line) => {
                 self.toggle_bookmark(line);
+                return;
+            }
+            Zone::Sticky(line) => {
+                // Scroll the definition to the top, caret on its first word.
+                let start = self.buffer.rope.line_to_char(line);
+                let indent = self.buffer.line_text(line).chars().take_while(|c| c.is_whitespace()).count();
+                self.set_caret(start + indent);
+                self.scroll.line = line;
+                self.scroll.offset = 0.0;
                 return;
             }
             Zone::Fold(line) if self.mask_secrets && self.fold_at_line(line).is_none() && !self.line_secret_ids(line).is_empty() => {
@@ -972,7 +988,78 @@ impl Editor {
             }
         }
 
+        self.paint_sticky(gfx, theme, rect, full, origin_x);
         self.paint_scrollbar(gfx, theme, opts);
+    }
+
+    /// Sticky scroll: the definitions enclosing the top line stay pinned
+    /// under the header (outermost first, at most 4), each a real line
+    /// with its number; click one to jump there.
+    fn paint_sticky(&mut self, gfx: &Gfx, theme: &Theme, rect: Rect, full: Rect, origin_x: f32) {
+        self.view.sticky.clear();
+        if !self.sticky_scroll || (self.scroll.line == 0 && self.scroll.offset == 0.0) {
+            return;
+        }
+        let line_h = gfx.line_h;
+        let top = self.scroll.line;
+        let mut scopes = self.scopes_at(top);
+        if scopes.len() > 4 {
+            scopes.drain(..scopes.len() - 4);
+        }
+        // A scope whose end is already under the pinned rows lets go.
+        while let Some(last) = scopes.last() {
+            if last.end_line < top + scopes.len() {
+                scopes.pop();
+            } else {
+                break;
+            }
+        }
+        if scopes.is_empty() {
+            return;
+        }
+        // Colors for lines far above the highlighted window.
+        let rope = self.buffer.rope.clone();
+        let version = self.buffer.version();
+        for s in &scopes {
+            let known = self.view.hl.as_ref().map(|h| h.0 == version && h.3.contains_key(&s.line)).unwrap_or(false);
+            if !known && self.lang.has_grammar() {
+                let a = rope.line_to_byte(s.line);
+                let b = if s.line + 1 < rope.len_lines() { rope.line_to_byte(s.line + 1) } else { rope.len_bytes() };
+                let spans: Vec<(usize, usize, Token)> = self
+                    .syntax()
+                    .map(|syn| syn.highlight(&rope, a..b))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(r, t)| (rope.byte_to_char(r.start) - rope.line_to_char(s.line), rope.byte_to_char(r.end) - rope.line_to_char(s.line), t))
+                    .collect();
+                if let Some(h) = self.view.hl.as_mut().filter(|h| h.0 == version) {
+                    h.3.insert(s.line, spans);
+                }
+            }
+        }
+        let h = scopes.len() as f32 * line_h;
+        // Opaque from the window top: no text shows above the pinned rows.
+        gfx.fill(Rect::new(rect.x, full.y, rect.w - SCROLLBAR_W, rect.y - full.y + h), theme.editor_bg);
+        let num_right = rect.x + self.view.gutter_w - 18.0 - 8.0;
+        for (k, s) in scopes.iter().enumerate() {
+            let y = rect.y + k as f32 * line_h;
+            let row = Rect::new(rect.x, y, rect.w - SCROLLBAR_W, line_h);
+            gfx.text(&(s.line + 1).to_string(), Font::Mono, Rect::new(rect.x + 10.0, y, num_right - rect.x - 10.0, line_h), theme.line_number, Align::Right);
+            self.line_layout(gfx, theme, s.line);
+            self.apply_spans(gfx, theme, s.line);
+            let entry = self.view.cache.get(&s.line).unwrap();
+            let seg_x = entry.seg_start as f32 * gfx.adv;
+            gfx.push_clip(Rect::new(self.view.text_x, y, self.view.text_w, line_h));
+            gfx.draw_layout(&entry.layout, origin_x + seg_x, y, theme.editor_fg);
+            gfx.pop_clip();
+            self.paint_secret_masks(gfx, theme, &RowInfo { line: s.line, y, h: line_h }, origin_x);
+            self.view.sticky.push((row, s.line));
+        }
+        // Hairline + soft shadow under the pinned block.
+        gfx.fill(Rect::new(rect.x, rect.y + h - 1.0, rect.w - SCROLLBAR_W, 1.0), theme.border_strong);
+        for i in 0..4 {
+            gfx.fill(Rect::new(rect.x, rect.y + h + i as f32, rect.w - SCROLLBAR_W, 1.0), theme.shadow.alpha(0.18 - i as f32 * 0.04));
+        }
     }
 
     /// Ids of the secrets on a laid-out line (empty when not on screen).

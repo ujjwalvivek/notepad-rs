@@ -123,8 +123,19 @@ Identifiers such as `Win32_Graphics_DirectWrite` score 0.8+, keys and base64
 score near 0. Detection runs once per line layout (cached with it), so it
 costs nothing while scrolling.
 
-The view covers each secret with an opaque chip of square dots after the
-text is drawn, so layout, caret movement and copy/paste are unchanged. A
+A masked secret is replaced in its line's layout by an 8-cell placeholder
+(its length is part of the secret); the char <-> layout map routes the
+secret's columns to the placeholder, so carets, clicks and copy/paste work
+on the real text. A
 secret is drawn plainly while a caret or selection touches it, or when its
 line is pinned from the gutter eye (keyed by a hash of the secret, so the
 pin survives edits elsewhere).
+
+## Outline (Go to Symbol, sticky scroll)
+
+`text/outline.rs` lists definition node kinds per language (not queries,
+so a kind a grammar lacks never matches). Go to Symbol walks the whole tree
+once when `@` is typed. Sticky scroll walks *up* from the node at the top
+visible line, so it costs a few parent hops per frame regardless of file
+size; pinned lines borrow one-line highlights when they sit above the
+highlighted window.

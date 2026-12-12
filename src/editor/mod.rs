@@ -102,6 +102,8 @@ pub struct Editor {
     /// Secrets pinned visible (hash of the secret text: survives edits
     /// elsewhere and line shifts).
     pub revealed: std::collections::HashSet<u64>,
+    /// Pin enclosing definitions at the top while scrolling (app setting).
+    pub sticky_scroll: bool,
 }
 
 impl Editor {
@@ -132,6 +134,7 @@ impl Editor {
             view: view::ViewState::default(),
             mask_secrets: true,
             revealed: Default::default(),
+            sticky_scroll: true,
         }
     }
 
@@ -165,6 +168,26 @@ impl Editor {
             self.syntax = adopted.or_else(|| Syntax::new(self.lang, &self.buffer.rope));
         }
         self.syntax.as_mut()
+    }
+
+    /// All definitions in the document (Go to Symbol).
+    pub fn outline(&mut self) -> Vec<crate::text::outline::Symbol> {
+        let rope = self.buffer.rope.clone();
+        let lang = self.lang.id;
+        if !crate::text::outline::supported(lang) {
+            return Vec::new();
+        }
+        self.syntax().and_then(|s| s.tree(&rope)).map(|t| crate::text::outline::outline(t, &rope, lang)).unwrap_or_default()
+    }
+
+    /// Definitions enclosing `line` that start above it (sticky scroll).
+    pub fn scopes_at(&mut self, line: usize) -> Vec<crate::text::outline::Symbol> {
+        let rope = self.buffer.rope.clone();
+        let lang = self.lang.id;
+        if !crate::text::outline::supported(lang) {
+            return Vec::new();
+        }
+        self.syntax().and_then(|s| s.tree(&rope)).map(|t| crate::text::outline::scopes_at(t, &rope, lang, line)).unwrap_or_default()
     }
 
     /// A copy of this view's carets + scroll for a second pane.

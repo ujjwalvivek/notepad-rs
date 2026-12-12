@@ -60,6 +60,8 @@ pub enum Command {
     ToggleTheme,
     SetTheme(ThemeName),
     ToggleSecrets,
+    ToggleSticky,
+    GotoSymbol,
     ToggleFollow,
     FormatJson,
     MinifyJson,
@@ -156,6 +158,8 @@ pub static COMMANDS: &[CommandInfo] = cmds! {
     SetTheme(ThemeName::Light), "Theme: Light", [];
     SetTheme(ThemeName::Rose), "Theme: Rose", [];
     ToggleSecrets, "Mask Secrets", [];
+    ToggleSticky, "Sticky Scroll", [];
+    GotoSymbol, "Go to Symbol…", ["ctrl+shift+o"];
     ToggleFollow, "Follow File (Live Tail)", [];
     FormatJson, "Format JSON", [];
     MinifyJson, "Minify JSON", [];
@@ -184,7 +188,7 @@ pub static COMMANDS: &[CommandInfo] = cmds! {
     SetIndent(false, 4), "Indent Using Spaces: 4", [];
     SetIndent(true, 4), "Indent Using Tabs", [];
     About, "Welcome / About notepad-rs", [];
-    OpenFolder, "Open Folder…", ["ctrl+shift+o"];
+    OpenFolder, "Open Folder…", [];
     FindInFolder, "Find in Folder…", ["ctrl+shift+f"];
     ToggleMarkdownPreview, "Markdown Preview", ["ctrl+shift+v"];
     CopyPath, "Copy File Path", [];
