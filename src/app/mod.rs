@@ -271,6 +271,8 @@ pub struct App {
     pub rail_filter: TextInput,
     preview_links: Vec<String>,
     picker: Option<picker::Picker>,
+    /// The other pane's sticky shelf span (x0, x1), if it shows one.
+    other_shelf: Option<(f32, f32)>,
     title_cache: String,
     first_frame: bool,
     hwnd: HWND,
@@ -387,6 +389,7 @@ impl App {
             rail_filter: TextInput::new("Filter files"),
             preview_links: Vec::new(),
             picker: None,
+            other_shelf: None,
             title_cache: String::new(),
             first_frame: false,
             hwnd,
@@ -1256,6 +1259,7 @@ impl App {
         }
         let opts = PaintOpts { focused: false, caret_on: false, show_whitespace: self.settings.show_whitespace, mouse: self.mouse };
         let mask = self.settings.mask_secrets;
+        let mut shelf = None;
         let sticky = self.settings.sticky_scroll;
         let other_welcome = self.split.as_ref().and_then(|s| self.docs.iter().find(|d| d.id == s.other)).map(|d| d.welcome).unwrap_or(false);
         if other_welcome {
@@ -1267,8 +1271,12 @@ impl App {
                 ed.mask_secrets = mask;
                 ed.sticky_scroll = sticky;
                 ed.paint(gfx, theme, &opts);
+                if !ed.view.sticky.is_empty() {
+                    shelf = Some((rect.x, rect.right()));
+                }
             });
         }
+        self.other_shelf = shelf;
         let line_x = if self.split.as_ref().map(|s| s.focus_right).unwrap_or(false) { rect.right() } else { rect.x - 1.0 };
         self.gfx.fill(Rect::new(line_x, rect.y, 1.0, rect.h), self.theme.border);
         self.hits.push((rect, Target::OtherPane));
@@ -1949,6 +1957,7 @@ impl App {
         if !self.first_frame {
             crate::prof("first frame: editor painted");
         }
+        self.other_shelf = None;
         self.paint_other_pane();
         if self.picker.is_some() {
             let area = self.content_rect();
@@ -1957,13 +1966,33 @@ impl App {
 
         // No bands: text flows to the edges and softly fades out under the
         // floating chips.
+        // Panes showing a sticky shelf already own their top strip.
         let bg = self.theme.editor_bg;
+        let mut shelves: Vec<(f32, f32)> = self.other_shelf.into_iter().collect();
+        let av = &self.docs[self.active].editor.view;
+        if !av.sticky.is_empty() && self.picker.is_none() && !self.docs[self.active].welcome {
+            shelves.push((av.rect.x, av.rect.right()));
+        }
+        shelves.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut spans = Vec::new();
+        let mut x = 0.0f32;
+        for (a, b) in shelves {
+            if a > x {
+                spans.push((x, a));
+            }
+            x = x.max(b);
+        }
+        if x < w {
+            spans.push((x, w));
+        }
         let steps = 9;
         for k in 0..steps {
             let f = 1.0 - k as f32 / steps as f32;
             let top_h = HEADER_H / steps as f32;
             let bot_h = FOOTER_H / steps as f32;
-            self.gfx.fill(Rect::new(0.0, k as f32 * top_h, w, top_h + 0.5), bg.alpha(0.94 * f));
+            for (a, b) in &spans {
+                self.gfx.fill(Rect::new(*a, k as f32 * top_h, b - a, top_h + 0.5), bg.alpha(0.94 * f));
+            }
             self.gfx.fill(Rect::new(0.0, h - (k as f32 + 1.0) * bot_h, w, bot_h + 0.5), bg.alpha(0.94 * f));
         }
         self.paint_header(host);

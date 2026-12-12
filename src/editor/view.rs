@@ -1039,10 +1039,10 @@ impl Editor {
         }
         let h = scopes.len() as f32 * line_h;
         let w = rect.w - SCROLLBAR_W;
-        // Opaque from the window top (no text above the pinned rows), then
-        // the rows sit on a recessed shelf in the rail's tone.
-        gfx.fill(Rect::new(rect.x, full.y, w, rect.y - full.y), theme.editor_bg);
+        // One recessed shelf in the rail's tone from the window top down
+        // through the pinned rows: the header chips float on it too.
         let shelf = theme.rail_bg;
+        gfx.fill(Rect::new(rect.x, full.y, rect.w, rect.y - full.y), shelf);
         gfx.fill(Rect::new(rect.x, rect.y, w, h), shelf);
         let num_right = rect.x + self.view.gutter_w - 18.0 - 8.0;
         for (k, s) in scopes.iter().enumerate() {

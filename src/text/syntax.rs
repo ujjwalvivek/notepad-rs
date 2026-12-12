@@ -133,7 +133,7 @@ pub static LANGS: &[Lang] = &[
     ))),
     lang!("csharp", "C#", ["cs", "csx"], Some("//"), Some(|| (tree_sitter_c_sharp::LANGUAGE.into(), vec![tree_sitter_c_sharp::HIGHLIGHTS_QUERY]))),
     lang!("go", "Go", ["go"], Some("//"), Some(|| (tree_sitter_go::LANGUAGE.into(), vec![tree_sitter_go::HIGHLIGHTS_QUERY]))),
-    lang!("java", "Java", ["java"], Some("//"), Some(|| (tree_sitter_java::LANGUAGE.into(), vec![tree_sitter_java::HIGHLIGHTS_QUERY]))),
+    lang!("java", "Java", ["java"], Some("//"), lite &lite::JAVA),
     lang!("bash", "Shell", ["sh", "bash", "zsh"], Some("#"), Some(|| (tree_sitter_bash::LANGUAGE.into(), vec![tree_sitter_bash::HIGHLIGHT_QUERY]))),
     lang!("yaml", "YAML", ["yml", "yaml"], Some("#"), Some(|| (tree_sitter_yaml::LANGUAGE.into(), vec![tree_sitter_yaml::HIGHLIGHTS_QUERY]))),
     lang!("lua", "Lua", ["lua"], Some("--"), Some(|| (tree_sitter_lua::LANGUAGE.into(), vec![tree_sitter_lua::HIGHLIGHTS_QUERY]))),

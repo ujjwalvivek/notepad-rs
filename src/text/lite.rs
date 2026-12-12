@@ -101,6 +101,23 @@ pub static PHP: LiteSpec = LiteSpec {
     results: false,
 };
 
+pub static JAVA: LiteSpec = LiteSpec {
+    comments: &["//"],
+    keywords: &[
+        "abstract", "assert", "boolean", "break", "byte", "case", "catch", "char", "class", "const", "continue", "default",
+        "do", "double", "else", "enum", "extends", "final", "finally", "float", "for", "if", "implements", "import",
+        "instanceof", "int", "interface", "long", "native", "new", "package", "private", "protected", "public", "return",
+        "short", "static", "strictfp", "super", "switch", "synchronized", "this", "throw", "throws", "transient", "try", "void",
+        "volatile", "while", "var", "record", "sealed", "permits", "yield", "true", "false", "null",
+    ],
+    case_insensitive: false,
+    ini: false,
+    log: false,
+    variables: false,
+    block: Some(("/*", "*/")),
+    results: false,
+};
+
 pub static RESULTS: LiteSpec = LiteSpec { comments: &[], keywords: &[], case_insensitive: false, ini: false, log: false, variables: false, block: None, results: true };
 
 pub static LOG: LiteSpec = LiteSpec { comments: &[], keywords: &[], case_insensitive: false, ini: false, log: true, variables: false, block: None, results: false };
