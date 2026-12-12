@@ -596,30 +596,39 @@ impl App {
             return RAIL_ROW_H + 4.0;
         };
         let filter = self.rail_filter.text();
-        let rows: Vec<super::folder::TreeRow> = if filter.trim().is_empty() {
+        let query = filter.trim();
+        // Rows are cached in the tree; only the visible window is cloned.
+        let rows: &[super::folder::TreeRow] = if query.is_empty() {
             tree.rows(4000)
         } else {
-            // Whole-folder name search while filtering.
-            let mut scored: Vec<(i32, std::path::PathBuf)> = tree
-                .files()
-                .iter()
-                .filter_map(|p| {
-                    let name = p.file_name()?.to_string_lossy();
-                    super::fuzzy_score(filter.trim(), &name).map(|s| (s, p.clone()))
-                })
-                .collect();
-            scored.sort_by(|a, b| b.0.cmp(&a.0));
-            scored.into_iter().take(300).map(|(_, path)| super::folder::TreeRow { path, is_dir: false, depth: 0, expanded: false }).collect()
+            match tree.filter(query) {
+                Some(rows) => rows,
+                None => {
+                    self.gfx.text("Indexing files…", Font::UiSmall, Rect::new(22.0, top, RAIL_W - 44.0, RAIL_ROW_H), t.text_dim, Align::Left);
+                    self.tree_rows.clear();
+                    return RAIL_ROW_H + 4.0;
+                }
+            }
         };
-        let filtering = !filter.trim().is_empty();
-        let root = tree.root.clone();
+        let total = rows.len();
         let row_h = 26.0;
         let height = height.max(row_h);
-        let max_scroll = (rows.len() as f32 * row_h - height).max(0.0);
+        let max_scroll = (total as f32 * row_h - height).max(0.0);
         self.tree_scroll = self.tree_scroll.clamp(0.0, max_scroll);
+        let first = ((self.tree_scroll / row_h).floor() as usize).min(total);
+        let end = (first + (height / row_h).ceil() as usize + 1).min(total);
+        let visible: Vec<super::folder::TreeRow> = rows[first..end].to_vec();
+        let filtering = !query.is_empty();
+        let root = tree.root.clone();
+        if filtering && total == 0 {
+            self.gfx.text("No matching files", Font::UiSmall, Rect::new(22.0, top, RAIL_W - 44.0, RAIL_ROW_H), t.text_dim, Align::Left);
+            self.tree_rows.clear();
+            return RAIL_ROW_H + 4.0;
+        }
         let active_path = self.docs[self.active].path.clone();
         self.gfx.push_clip(Rect::new(0.0, top, RAIL_W, height));
-        for (k, row) in rows.iter().enumerate() {
+        for (j, row) in visible.iter().enumerate() {
+            let k = first + j;
             let y = top + k as f32 * row_h - self.tree_scroll;
             if y + row_h < top || y > top + height {
                 continue;
@@ -650,8 +659,9 @@ impl App {
             self.hits.push((r, Target::TreeRow(k)));
         }
         self.gfx.pop_clip();
-        let used = (rows.len() as f32 * row_h).min(height);
-        self.tree_rows = rows;
+        let used = (total as f32 * row_h).min(height);
+        self.tree_rows = visible;
+        self.tree_first = first;
         used
     }
 }

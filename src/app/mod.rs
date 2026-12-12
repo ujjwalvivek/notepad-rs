@@ -261,7 +261,9 @@ pub struct App {
     preview_ratio: f32,
     md_cache: Option<markdown::Cache>,
     /// Folder rows as last painted (hit targets index into this).
+    /// Visible tree rows only, starting at row `tree_first`.
     tree_rows: Vec<folder::TreeRow>,
+    tree_first: usize,
     tree_scroll: f32,
     pub rail_filter: TextInput,
     preview_links: Vec<String>,
@@ -377,6 +379,7 @@ impl App {
             preview_ratio: 0.5,
             md_cache: None,
             tree_rows: Vec::new(),
+            tree_first: 0,
             tree_scroll: 0.0,
             rail_filter: TextInput::new("Filter files"),
             preview_links: Vec::new(),
@@ -905,8 +908,17 @@ impl App {
     }
 
     fn poll_folder_search(&mut self, host: &Host) {
+        // The rail's file index shares this timer.
+        if let Some(tree) = &mut self.folder {
+            if tree.poll_index() {
+                host.invalidate();
+            }
+        }
+        let indexing = self.folder.as_ref().is_some_and(|f| f.indexing());
         let Some(rx) = &self.folder_search else {
-            host.kill_timer(TIMER_JOB);
+            if !indexing {
+                host.kill_timer(TIMER_JOB);
+            }
             return;
         };
         let done = match rx.try_recv() {
@@ -919,7 +931,9 @@ impl App {
             }
         };
         self.folder_search = None;
-        host.kill_timer(TIMER_JOB);
+        if !indexing {
+            host.kill_timer(TIMER_JOB);
+        }
         let (text, map) = folder::render(&done);
         let mut editor = crate::editor::Editor::new(&text, syntax::by_id("results").unwrap_or(syntax::plain()));
         editor.wrap = false;
@@ -1646,6 +1660,9 @@ impl Handler for App {
     fn paint(&mut self, host: &mut Host) {
         self.fix_split();
         self.paint_frame(host);
+        if self.folder.as_ref().is_some_and(|f| f.indexing()) {
+            host.set_timer(TIMER_JOB, 60);
+        }
     }
 
     fn hit(&self, x: f32, y: f32) -> Hit {

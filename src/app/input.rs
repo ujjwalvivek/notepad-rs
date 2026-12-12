@@ -471,7 +471,7 @@ impl App {
                 }
             }
             (Target::TreeRow(k), Button::Left) => {
-                if let Some(row) = self.tree_rows.get(k).cloned() {
+                if let Some(row) = k.checked_sub(self.tree_first).and_then(|j| self.tree_rows.get(j)).cloned() {
                     if row.is_dir {
                         if let Some(tree) = &mut self.folder {
                             tree.toggle(&row.path);

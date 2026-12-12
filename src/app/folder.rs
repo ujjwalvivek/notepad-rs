@@ -13,6 +13,13 @@ const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_FILES: usize = 20_000;
 const MAX_HITS: usize = 5_000;
 
+/// Hidden / system entries (AppData, desktop.ini...) stay out of view,
+/// like Explorer's default. Cheap: the directory listing carries the bits.
+fn hidden(e: &std::fs::DirEntry) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    e.metadata().map(|m| m.file_attributes() & (0x2 | 0x4) != 0).unwrap_or(false)
+}
+
 fn skipped(name: &str) -> bool {
     SKIP.iter().any(|s| s.eq_ignore_ascii_case(name))
 }
@@ -21,8 +28,48 @@ pub struct FolderTree {
     pub root: PathBuf,
     expanded: HashSet<PathBuf>,
     children: HashMap<PathBuf, Vec<(PathBuf, bool)>>,
-    /// Every file under root (filter box), built on first use.
-    index: Option<Vec<PathBuf>>,
+    /// Every file under root (filter box), built off-thread on first use.
+    index: Index,
+    /// Visible rows, rebuilt only when a folder opens / closes / refreshes.
+    rows: Option<Vec<TreeRow>>,
+    /// Last filter query and its matches (repaints don't re-score).
+    filtered: Option<(String, Vec<TreeRow>)>,
+}
+
+enum Index {
+    Idle,
+    Building(Receiver<Vec<PathBuf>>),
+    Ready(Vec<PathBuf>),
+}
+
+/// Walk `root` for files, skipping build / VCS / hidden folders; stops at
+/// the cap instead of walking the rest of a huge tree.
+fn index_files(root: PathBuf) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    // Breadth-first: files near the root are found before the cap.
+    let mut queue = std::collections::VecDeque::from([root]);
+    while let Some(dir) = queue.pop_front() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let Ok(ft) = e.file_type() else { continue };
+            if hidden(&e) {
+                continue;
+            }
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if ft.is_dir() {
+                if !skipped(&name) && !name.starts_with('.') && !ft.is_symlink() {
+                    queue.push_back(e.path());
+                }
+            } else {
+                out.push(e.path());
+                if out.len() >= MAX_FILES {
+                    return out;
+                }
+            }
+        }
+    }
+    out
 }
 
 /// One visible row of the tree.
@@ -36,7 +83,7 @@ pub struct TreeRow {
 
 impl FolderTree {
     pub fn new(root: PathBuf) -> Self {
-        let mut t = Self { root: root.clone(), expanded: HashSet::new(), children: HashMap::new(), index: None };
+        let mut t = Self { root: root.clone(), expanded: HashSet::new(), children: HashMap::new(), index: Index::Idle, rows: None, filtered: None };
         t.expanded.insert(root);
         t
     }
@@ -51,6 +98,9 @@ impl FolderTree {
                 .map(|rd| {
                     rd.flatten()
                         .filter_map(|e| {
+                            if hidden(&e) {
+                                return None;
+                            }
                             let name = e.file_name().to_string_lossy().into_owned();
                             let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
                             (!(is_dir && skipped(&name)) && !name.starts_with('.') || name == ".gitignore").then_some((e.path(), is_dir))
@@ -73,44 +123,77 @@ impl FolderTree {
         if !self.expanded.remove(dir) {
             self.expanded.insert(dir.to_path_buf());
         }
+        self.rows = None;
     }
 
     /// Forget cached listings (files appear / disappear).
     pub fn refresh(&mut self) {
         self.children.clear();
-        self.index = None;
+        self.index = Index::Idle;
+        self.rows = None;
+        self.filtered = None;
     }
 
-    /// All files under the root (skipping build / VCS folders), capped.
-    pub fn files(&mut self) -> &Vec<PathBuf> {
-        if self.index.is_none() {
-            let mut out = Vec::new();
-            let mut stack = vec![self.root.clone()];
-            while let Some(dir) = stack.pop() {
-                let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-                for e in rd.flatten() {
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    let Ok(ft) = e.file_type() else { continue };
-                    if ft.is_dir() {
-                        if !skipped(&name) && !name.starts_with('.') {
-                            stack.push(e.path());
-                        }
-                    } else if out.len() < MAX_FILES {
-                        out.push(e.path());
-                    }
+    /// True while the file index is being built in the background.
+    pub fn indexing(&self) -> bool {
+        matches!(self.index, Index::Building(_))
+    }
+
+    /// Poll the background index; true when it just finished.
+    pub fn poll_index(&mut self) -> bool {
+        if let Index::Building(rx) = &self.index {
+            if let Ok(files) = rx.try_recv() {
+                self.index = Index::Ready(files);
+                self.filtered = None;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Files whose name matches `query`, best first (None while indexing;
+    /// the first call starts the index on a background thread).
+    pub fn filter(&mut self, query: &str) -> Option<&[TreeRow]> {
+        match &self.index {
+            Index::Idle => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let root = self.root.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(index_files(root));
+                });
+                self.index = Index::Building(rx);
+                return None;
+            }
+            Index::Building(_) => {
+                self.poll_index();
+                if self.indexing() {
+                    return None;
                 }
             }
-            self.index = Some(out);
+            Index::Ready(_) => {}
         }
-        self.index.as_ref().unwrap()
+        let Index::Ready(files) = &self.index else { return None };
+        if self.filtered.as_ref().map(|(q, _)| q != query).unwrap_or(true) {
+            let mut scored: Vec<(i32, &PathBuf)> = files
+                .iter()
+                .filter_map(|p| super::fuzzy_score(query, &p.file_name()?.to_string_lossy()).map(|s| (s, p)))
+                .collect();
+            scored.sort_by(|a, b| b.0.cmp(&a.0));
+            let rows = scored.into_iter().take(300).map(|(_, path)| TreeRow { path: path.clone(), is_dir: false, depth: 0, expanded: false }).collect();
+            self.filtered = Some((query.to_string(), rows));
+        }
+        self.filtered.as_ref().map(|(_, r)| r.as_slice())
     }
 
-    /// Visible rows, depth-first, at most `limit`.
-    pub fn rows(&mut self, limit: usize) -> Vec<TreeRow> {
-        let mut out = Vec::new();
-        let root = self.root.clone();
-        self.walk(&root, 0, &mut out, limit);
-        out
+    /// Visible rows, depth-first, at most `limit` (cached).
+    pub fn rows(&mut self, limit: usize) -> &[TreeRow] {
+        if self.rows.is_none() {
+            let mut out = Vec::new();
+            let root = self.root.clone();
+            self.walk(&root, 0, &mut out, limit);
+            self.rows = Some(out);
+        }
+        self.rows.as_deref().unwrap_or(&[])
     }
 
     fn walk(&mut self, dir: &Path, depth: usize, out: &mut Vec<TreeRow>, limit: usize) {
@@ -243,6 +326,30 @@ pub fn render(done: &SearchDone) -> (String, Vec<Option<(PathBuf, usize, usize)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filter_indexes_off_thread_and_skips_build_folders() {
+        let root = std::env::temp_dir().join(format!("np-idx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        std::fs::write(root.join("src/main.rs"), "").unwrap();
+        std::fs::write(root.join("node_modules/pkg/main.js"), "").unwrap();
+        let mut tree = FolderTree::new(root.clone());
+        // First call only starts the index.
+        assert!(tree.filter("main").is_none());
+        let mut found = None;
+        for _ in 0..200 {
+            if let Some(rows) = tree.filter("main") {
+                found = Some(rows.iter().map(|r| r.path.clone()).collect::<Vec<_>>());
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let found = found.expect("index finished");
+        assert_eq!(found, vec![root.join("src").join("main.rs")]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn render_lists_files_and_lines() {
