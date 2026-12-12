@@ -695,6 +695,14 @@ impl App {
             .min(12);
         let lane_x = |l: usize| r.x + 18.0 + l.min(11) as f32 * LANE;
         let text_x = lane_x(lanes) + 4.0;
+        // Fixed columns on the right (widest value on screen): hash, author, age.
+        let right = r.right() - 10.0;
+        let when_w = page.log[first..last].iter().map(|c| self.gfx.measure(&c.when, Font::UiSmall)).fold(0.0f32, f32::max) + 4.0;
+        let author_w = page.log[first..last].iter().map(|c| self.gfx.measure(&c.author, Font::UiSmall)).fold(0.0f32, f32::max).min(160.0) + 16.0;
+        let hash_w = page.log[first..last].iter().map(|c| self.gfx.measure(&c.hash, Font::Mono)).fold(0.0f32, f32::max) + 16.0;
+        let when_x = right - when_w;
+        let author_x = when_x - author_w;
+        let hash_x = author_x - hash_w;
         self.gfx.push_clip(r);
         for i in first..last {
             let y = r.y + 4.0 + i as f32 * RH - page.history_scroll;
@@ -740,13 +748,10 @@ impl App {
                 self.gfx.text(&label, Font::UiSmall, cr, ink, Align::Center);
                 x = cr.right() + 6.0;
             }
-            let meta = format!("{}   {}", c.author, c.when);
-            let mw = self.gfx.measure(&meta, Font::UiSmall) + 12.0;
-            let hw = self.gfx.measure(&c.hash, Font::Mono) + 16.0;
-            let right = r.right() - 10.0;
-            self.gfx.text(&c.subject, Font::Ui, Rect::new(x, y, (right - mw - hw - x).max(0.0), RH), t.text, Align::Left);
-            self.gfx.text(&c.hash, Font::Mono, Rect::new(right - mw - hw, y, hw, RH), t.text_dim, Align::Left);
-            self.gfx.text(&meta, Font::UiSmall, Rect::new(right - mw, y, mw, RH), t.text_dim, Align::Right);
+            self.gfx.text(&c.subject, Font::Ui, Rect::new(x, y, (hash_x - x - 12.0).max(0.0), RH), t.text, Align::Left);
+            self.gfx.text(&c.hash, Font::Mono, Rect::new(hash_x, y, hash_w, RH), t.text_dim, Align::Left);
+            self.gfx.text(&c.author, Font::UiSmall, Rect::new(author_x, y, author_w - 12.0, RH), t.text_dim, Align::Left);
+            self.gfx.text(&c.when, Font::UiSmall, Rect::new(when_x, y, when_w, RH), t.text_dim, Align::Right);
         }
         self.gfx.pop_clip();
     }
