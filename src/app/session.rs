@@ -43,6 +43,8 @@ pub struct Settings {
     pub sticky_scroll: bool,
     /// ACP agents: (name, command line). First is the default.
     pub agents: Vec<(String, String)>,
+    /// Shell for the terminal page (empty: PowerShell 7, else Windows PowerShell, else cmd).
+    pub terminal_shell: String,
 }
 
 fn default_agents() -> Vec<(String, String)> {
@@ -54,7 +56,7 @@ fn default_agents() -> Vec<(String, String)> {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { font_size: 13.0, theme: ThemeName::Dark, wrap: true, show_whitespace: false, restore_session: true, rail_pinned: false, mask_secrets: true, sticky_scroll: true, agents: default_agents() }
+        Self { font_size: 13.0, theme: ThemeName::Dark, wrap: true, show_whitespace: false, restore_session: true, rail_pinned: false, mask_secrets: true, sticky_scroll: true, agents: default_agents(), terminal_shell: String::new() }
     }
 }
 
@@ -92,6 +94,7 @@ impl Settings {
                 "theme" => s.theme = ThemeName::parse(v).unwrap_or(s.theme),
                 "mask_secrets" => s.mask_secrets = parse_bool(v).unwrap_or(s.mask_secrets),
                 "sticky_scroll" => s.sticky_scroll = parse_bool(v).unwrap_or(s.sticky_scroll),
+                "terminal_shell" => s.terminal_shell = v.to_string(),
                 k if k.starts_with("agent.") && !v.is_empty() => {
                     // Agents listed in the file replace the defaults, in order.
                     if !saw_agent {
@@ -142,6 +145,10 @@ impl Settings {
              # Keep the enclosing function / class / section pinned at the top while scrolling.\n\
              sticky_scroll = {}\n\
              \n\
+             # Shell for the terminal (Ctrl+`). Empty: PowerShell 7, else Windows PowerShell, else cmd.\n\
+             # e.g. terminal_shell = cmd.exe   or   terminal_shell = \"C:\\Program Files\\Git\\bin\\bash.exe\" --login\n\
+             terminal_shell = {}\n\
+             \n\
              # Coding agents for Ctrl+Shift+A (Agent Client Protocol). agent.<name> = command line;\n\
              # the first is the default. Claude Code runs through Zed's ACP adapter (needs Node.js).\n\
              {}",
@@ -153,6 +160,7 @@ impl Settings {
             if self.rail_pinned { "pinned" } else { "auto" },
             self.mask_secrets,
             self.sticky_scroll,
+            self.terminal_shell,
             self.agents.iter().map(|(n, c)| format!("agent.{n} = {c}\n")).collect::<String>()
         )
     }
@@ -516,7 +524,7 @@ mod tests {
 
     #[test]
     fn settings_roundtrip() {
-        let s = Settings { font_size: 15.0, theme: ThemeName::Rose, wrap: false, show_whitespace: true, restore_session: false, rail_pinned: true, mask_secrets: false, sticky_scroll: false, agents: vec![("claude".into(), "npx x".into()), ("mine".into(), "my-agent --acp".into())] };
+        let s = Settings { font_size: 15.0, theme: ThemeName::Rose, wrap: false, show_whitespace: true, restore_session: false, rail_pinned: true, mask_secrets: false, sticky_scroll: false, agents: vec![("claude".into(), "npx x".into()), ("mine".into(), "my-agent --acp".into())], terminal_shell: "cmd.exe /k".into() };
         assert_eq!(Settings::parse(&s.to_text()), s);
     }
 

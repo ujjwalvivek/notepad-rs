@@ -135,6 +135,7 @@ impl App {
         self.focus = Focus::Git;
         self.picker = None;
         self.agent_open = false;
+        self.close_terminal();
         self.close_bar();
         self.menu = None;
         self.rail_open = false;

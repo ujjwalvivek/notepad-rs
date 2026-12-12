@@ -63,6 +63,7 @@ pub enum Command {
     ToggleSticky,
     SourceControl,
     Agent,
+    Terminal,
     GotoSymbol,
     ToggleFollow,
     FormatJson,
@@ -163,6 +164,7 @@ pub static COMMANDS: &[CommandInfo] = cmds! {
     ToggleSticky, "Sticky Scroll", [];
     SourceControl, "Source Control", ["ctrl+shift+g"];
     Agent, "Agent (Claude Code / opencode)", ["ctrl+shift+a"];
+    Terminal, "Terminal", ["ctrl+`"];
     GotoSymbol, "Go to Symbol…", ["ctrl+shift+o"];
     ToggleFollow, "Follow File (Live Tail)", [];
     FormatJson, "Format JSON", [];
@@ -243,6 +245,7 @@ fn parse_vk(key: &str) -> Option<VIRTUAL_KEY> {
         "]" => VK_OEM_6,
         "," => VK_OEM_COMMA,
         "\\" => VK_OEM_5,
+        "`" => VK_OEM_3,
         "add" => VK_ADD,
         "subtract" => VK_SUBTRACT,
         k if k.starts_with('f') && k.len() > 1 => {

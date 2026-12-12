@@ -21,6 +21,7 @@ mod git;
 mod git_page;
 mod overlays;
 mod picker;
+mod terminal;
 mod welcome;
 
 use std::path::{Path, PathBuf};
@@ -65,6 +66,8 @@ pub enum Bg {
     Git(git::Reply),
     Agent(acp::AgentMsg),
     TreeStatus { folder: PathBuf, entries: Vec<(PathBuf, char)> },
+    /// Output / exit from a terminal session.
+    Term { id: u64, ev: crate::term::pty::PtyEvent },
 }
 
 /// Brand mark (raw premultiplied BGRA, 128 px): rail header + welcome page.
@@ -86,6 +89,8 @@ pub enum StatusItem {
     Branch,
     /// Agent running in the background (opens its page).
     Agent,
+    /// Terminal sessions running in the background (opens the page).
+    Terminal,
     /// Informational (lines, size, read-only): not clickable.
     Info,
 }
@@ -93,6 +98,17 @@ pub enum StatusItem {
 /// Something clickable, recorded during paint.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Target {
+    /// Terminal page: body, session chip / its close, new, close page,
+    /// back to live output, working folder.
+    TermPage,
+    TermTab(usize),
+    TermTabClose(usize),
+    TermNew,
+    TermClose,
+    TermLive,
+    TermCwd,
+    /// "Terminal here" on a folder row of the rail tree.
+    TreeTerminal(usize),
     MenuBar(usize),
     /// A file row in the rail.
     Tab(usize),
@@ -228,6 +244,8 @@ pub enum Focus {
     Git,
     /// The agent page.
     Agent,
+    /// The terminal page.
+    Terminal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -357,6 +375,8 @@ pub struct App {
     /// Other threads, running on in the background.
     agent_bg: Vec<agent::AgentPage>,
     agent_open: bool,
+    term: terminal::TermPage,
+    term_open: bool,
     agent_gen: u64,
     /// Git status letters for the rail: (folder, file -> letter, changed dirs).
     tree_git: Option<(PathBuf, std::collections::HashMap<PathBuf, char>, std::collections::HashSet<PathBuf>)>,
@@ -489,6 +509,8 @@ impl App {
             agent: None,
             agent_bg: Vec::new(),
             agent_open: false,
+            term: Default::default(),
+            term_open: false,
             agent_gen: 0,
             tree_git: None,
             tree_git_stale: true,
@@ -560,6 +582,8 @@ impl App {
     }
 
     pub fn open_path(&mut self, path: &Path) -> bool {
+        // Opening a file shows it: the terminal page steps aside.
+        self.close_terminal();
         if let Some(i) = self.docs.iter().position(|d| d.path.as_deref().map(|p| same_file(p, path)).unwrap_or(false)) {
             self.active = i;
             return true;
@@ -597,7 +621,13 @@ impl App {
 
     /// Drain background results (git, diffs) after `Event::Wake`.
     fn drain_bg(&mut self, host: &mut Host) {
+        let mut other = false;
         while let Ok(msg) = self.bg_rx.try_recv() {
+            if let Bg::Term { id, ev } = msg {
+                self.term_event(id, ev);
+                continue;
+            }
+            other = true;
             match msg {
                 Bg::GitBase { doc, base } => {
                     if let Some(d) = self.docs.iter_mut().find(|d| d.id == doc) {
@@ -636,9 +666,12 @@ impl App {
                     }
                     self.tree_git = Some((folder, files, dirs));
                 }
+                Bg::Term { .. } => {}
             }
         }
-        self.update_git(host);
+        if other {
+            self.update_git(host);
+        }
         host.invalidate();
     }
 
@@ -1770,6 +1803,7 @@ impl App {
             }
             GotoSymbol => self.open_bar("@"),
             SourceControl => self.open_git(),
+            Terminal => self.toggle_terminal(),
             Agent => {
                 if self.agent_open {
                     self.close_agent();
@@ -2112,6 +2146,8 @@ impl App {
                 host.kill_timer(TIMER_GIT);
                 self.update_git(host);
             }
+            // Full-screen terminal apps own Alt; the palette stays on Ctrl+Shift+P.
+            Event::AltTap if self.term_open && self.focus == Focus::Terminal => {}
             Event::AltTap => {
                 self.alt_menu = !self.alt_menu;
                 if !self.alt_menu {
@@ -2201,6 +2237,10 @@ impl App {
             let area = self.content_rect();
             self.paint_agent(area);
         }
+        if self.term_open {
+            let area = self.content_rect();
+            self.paint_terminal(area);
+        }
 
         // No bands: text flows to the edges and softly fades out under the
         // floating chips.
@@ -2208,7 +2248,7 @@ impl App {
         let bg = self.theme.editor_bg;
         let mut shelves: Vec<(f32, f32)> = self.other_shelf.into_iter().collect();
         let av = &self.docs[self.active].editor.view;
-        if !av.sticky.is_empty() && self.picker.is_none() && self.git.is_none() && !self.agent_open && !self.docs[self.active].welcome {
+        if !av.sticky.is_empty() && self.picker.is_none() && self.git.is_none() && !self.agent_open && !self.term_open && !self.docs[self.active].welcome {
             shelves.push((av.rect.x, av.rect.right()));
         }
         shelves.sort_by(|a, b| a.0.total_cmp(&b.0));

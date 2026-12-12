@@ -60,7 +60,18 @@ impl App {
     pub(super) fn close_bar(&mut self) {
         self.bar = None;
         if self.focus == Focus::Bar {
-            self.focus = Focus::Editor;
+            // Back to the page that is showing, if any.
+            self.focus = if self.term_open {
+                Focus::Terminal
+            } else if self.agent_open && self.agent.is_some() {
+                Focus::Agent
+            } else if self.git.is_some() {
+                Focus::Git
+            } else if self.picker.is_some() {
+                Focus::Picker
+            } else {
+                Focus::Editor
+            };
         }
     }
 

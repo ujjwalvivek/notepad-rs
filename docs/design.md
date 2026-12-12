@@ -32,6 +32,10 @@ src/
     view.rs        line layout cache, paint, hit test, vertical movement, scrolling
   gfx/mod.rs       Direct2D/DirectWrite renderer (our tiny "GPUI"), DIP units
   gfx/sketch.rs    hand-drawn icons (wobbled Bézier strokes, seeded: no shimmer)
+  term/            terminal core, no UI
+    pty.rs         ConPTY: shell on a pseudoconsole; reader / writer / exit threads
+    screen.rs      VT screen (vte parser): grid, scrollback, alt screen, SGR, OSC title / cwd
+    mod.rs         session: feed, resize, paste, selection; key encoding; shell choice
   ui/              theme tokens, text input widget
   platform/        Win32: window + input + custom frame, clipboard, COM init, single instance
   app/
@@ -44,6 +48,7 @@ src/
     command_bar.rs Ctrl+K: files, > commands, : line, / find
     overlays.rs    menus, floating find panel, prompt
     welcome.rs     welcome / about page (the only branding)
+    terminal.rs    terminal page: session chips, grid paint, input, selection
 ```
 
 Rules that keep it fast and correct:
@@ -139,3 +144,30 @@ once when `@` is typed. Sticky scroll walks *up* from the node at the top
 visible line, so it costs a few parent hops per frame regardless of file
 size; pinned lines borrow one-line highlights when they sit above the
 highlighted window.
+
+## Terminal
+
+A shell on Windows' pseudoconsole (ConPTY), drawn by us. ConPTY does the
+hard part (it runs the console and speaks VT), so the emulator only has to
+render what ConPTY and CLI tools emit: `term/screen.rs` is a cell grid fed
+by the `vte` parser, with scroll regions, the alternate screen, 256 / true
+color, DEC line drawing, and OSC title / working-folder reports. There is
+no reflow: on resize ConPTY repaints.
+
+Three threads per session: one drains output (ConPTY stalls if nobody
+reads), one writes input (a large paste never blocks the UI), one waits for
+exit. Output is posted to the UI thread and coalesced into one repaint per
+wake, so a flood of lines costs a frame, not a frame per chunk.
+
+Painting: runs of one style become one DirectWrite layout placed at their
+column, so text never drifts off the grid. Wide and fallback characters
+(CJK, emoji, symbols) are drawn alone, centred in their cells.
+Private-use glyphs (Nerd Font prompt icons) use an installed Nerd Font.
+Box-drawing and block characters are strokes and fills spanning the whole
+cell, so frames join across rows at any line height. Colors under a
+minimum contrast against their background lean toward the text color, so
+prompts themed for dark backgrounds stay readable on Light.
+
+Input: special keys are encoded here (cursor / keypad modes, modifiers,
+Ctrl+letter, Alt as ESC prefix); characters arrive through WM_CHAR, so IME
+and AltGr work. Alt pressed alone goes to the terminal (no menu overlay).

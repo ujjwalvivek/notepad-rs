@@ -110,10 +110,16 @@ pub struct Gfx {
     brushes: RefCell<HashMap<u32, ID2D1SolidColorBrush>>,
     formats: Formats,
     mono_family: &'static str,
+    /// A Nerd Font for prompt icons (private-use glyphs), if installed.
+    sym_family: Option<&'static str>,
+    sym: Option<IDWriteTextFormat>,
     /// Editor font size (DIPs), char advance and uniform line height.
     pub mono_size: f32,
     pub adv: f32,
     pub line_h: f32,
+    /// Terminal rows: tighter than editor lines (row height, baseline).
+    pub term_h: f32,
+    term_base: f32,
     dpi: f32,
     generation: u64,
     /// Round caps/joins for hand-drawn strokes.
@@ -146,6 +152,25 @@ impl Gfx {
             let collection = collection.unwrap();
             let ui_family = pick(&collection, &["Segoe UI Variable Text", "Segoe UI"]);
             let mono_family = pick(&collection, &["Cascadia Mono", "Consolas"]);
+            let sym_family = [
+                "Symbols Nerd Font Mono",
+                "Symbols Nerd Font",
+                "CaskaydiaMono Nerd Font Mono",
+                "CaskaydiaCove Nerd Font Mono",
+                "CaskaydiaMono NF",
+                "CaskaydiaCove NF",
+                "Maple Mono NF",
+                "Monaspace Neon NF",
+                "JetBrainsMono Nerd Font Mono",
+                "JetBrainsMono NF",
+                "FiraCode Nerd Font Mono",
+                "DepartureMono Nerd Font Mono",
+                "Hack Nerd Font Mono",
+                "MesloLGS NF",
+                "MesloLGM Nerd Font Mono",
+            ]
+            .into_iter()
+            .find(|n| family_exists(&collection, n));
             let make = |family: &str, size: f32, weight: DWRITE_FONT_WEIGHT| -> windows::core::Result<IDWriteTextFormat> {
                 let f = dw.CreateTextFormat(
                     &HSTRING::from(family),
@@ -187,9 +212,13 @@ impl Gfx {
                 brushes: RefCell::new(HashMap::new()),
                 formats,
                 mono_family,
+                sym_family,
+                sym: None,
                 mono_size,
                 adv: 7.0,
                 line_h: 20.0,
+                term_h: 18.0,
+                term_base: 14.0,
                 dpi,
                 generation: 1,
                 round_stroke,
@@ -233,9 +262,16 @@ impl Gfx {
             f.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, line_h, baseline.round())?;
             f.SetIncrementalTabStop(adv * 4.0)?;
             self.formats.mono = f;
+            self.sym = self.sym_family.and_then(|fam| {
+                let f = self.dw.CreateTextFormat(&HSTRING::from(fam), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us")).ok()?;
+                let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                Some(f)
+            });
             self.mono_size = size;
             self.adv = adv;
             self.line_h = line_h;
+            self.term_h = (lines[0].height + 3.0).round();
+            self.term_base = (lines[0].baseline + (self.term_h - lines[0].height) / 2.0).round();
             self.generation += 1;
         }
         Ok(())
@@ -514,6 +550,44 @@ impl Gfx {
                 &self.brush(color),
                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP,
             );
+        }
+    }
+
+    /// One terminal run in the mono font, on the terminal's row grid.
+    pub fn term_layout(&self, text: &[u16]) -> Option<IDWriteTextLayout> {
+        unsafe {
+            let layout = self.dw.CreateTextLayout(text, &self.formats.mono, 10_000.0, self.term_h).ok()?;
+            let _ = layout.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, self.term_h, self.term_base);
+            Some(layout)
+        }
+    }
+
+    /// A private-use glyph (Nerd Font prompt icon) in the symbol font.
+    pub fn term_symbol(&self, text: &[u16]) -> Option<IDWriteTextLayout> {
+        let f = self.sym.as_ref()?;
+        unsafe {
+            let layout = self.dw.CreateTextLayout(text, f, 10_000.0, self.term_h).ok()?;
+            let _ = layout.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, self.term_h, self.term_base);
+            Some(layout)
+        }
+    }
+
+    /// Bold / italic / underline / strikethrough on a whole layout.
+    pub fn style_layout(&self, layout: &IDWriteTextLayout, len: u32, bold: bool, italic: bool, underline: bool, strike: bool) {
+        let range = DWRITE_TEXT_RANGE { startPosition: 0, length: len };
+        unsafe {
+            if bold {
+                let _ = layout.SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range);
+            }
+            if italic {
+                let _ = layout.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range);
+            }
+            if underline {
+                let _ = layout.SetUnderline(true, range);
+            }
+            if strike {
+                let _ = layout.SetStrikethrough(true, range);
+            }
         }
     }
 

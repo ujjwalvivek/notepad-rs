@@ -255,6 +255,10 @@ impl App {
         if let Some((label, _)) = &agent_chip {
             items.insert(0, (label.clone(), StatusItem::Agent));
         }
+        let term_chip = self.term_chip();
+        if let Some((label, _)) = &term_chip {
+            items.insert(0, (label.clone(), StatusItem::Terminal));
+        }
         if let Some((_, branch)) = &doc.git_branch {
             // Leading room for the branch icon drawn in the chip.
             items.push((format!("     {branch}"), StatusItem::Branch));
@@ -275,6 +279,8 @@ impl App {
                 t.accent
             } else if target == StatusItem::Agent {
                 agent_chip.as_ref().map(|c| c.1).unwrap_or(t.text_dim)
+            } else if target == StatusItem::Terminal {
+                term_chip.as_ref().map(|c| c.1).unwrap_or(t.text_dim)
             } else if hot || expanded {
                 t.text_muted
             } else {
@@ -693,7 +699,7 @@ impl App {
                 let lb = Rect::new(r.right() - 22.0, r.y + (r.h - 16.0) / 2.0, 16.0, 16.0);
                 self.gfx.sketch_rect(lb, color.alpha(0.55), 1.0, 61 + k as u32);
                 self.gfx.text(&c.to_string(), Font::UiSmall, lb, color, Align::Center);
-            } else if dirty_dir {
+            } else if dirty_dir && !(hot && row.is_dir) {
                 self.gfx.fill(Rect::new(r.right() - 16.5, r.y + r.h / 2.0 - 2.5, 5.0, 5.0), t.git_modified.alpha(0.8));
             }
             if filtering {
@@ -701,6 +707,17 @@ impl App {
                 self.gfx.text(&rel, Font::UiSmall, Rect::new(r.right() - 116.0, r.y, 88.0, r.h), t.text_dim, Align::Right);
             }
             self.hits.push((r, Target::TreeRow(k)));
+            // Hovered folder: open a terminal there.
+            if row.is_dir && hot && !filtering {
+                let b = Rect::new(r.right() - 24.0, r.y + (r.h - 18.0) / 2.0, 18.0, 18.0);
+                let bh = self.hovered(b);
+                if bh {
+                    self.gfx.fill(b, t.active);
+                    self.gfx.sketch_rect(b, t.text_muted, 1.0, 90 + k as u32);
+                }
+                self.gfx.icon(Icon::Terminal, Rect::new(b.x + 3.0, b.y + 3.0, 12.0, 12.0), if bh { t.accent } else { t.text_dim }, 1.0);
+                self.hits.push((b, Target::TreeTerminal(k)));
+            }
         }
         self.gfx.pop_clip();
         let used = (total as f32 * row_h).min(height);

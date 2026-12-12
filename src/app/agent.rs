@@ -537,6 +537,7 @@ impl App {
         if let Some(page) = &mut self.agent {
             page.include_sel = true;
         }
+        self.close_terminal();
         self.agent_open = true;
         self.focus = Focus::Agent;
         self.picker = None;

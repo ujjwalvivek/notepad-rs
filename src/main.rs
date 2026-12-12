@@ -19,6 +19,7 @@ mod app;
 mod editor;
 mod gfx;
 mod platform;
+mod term;
 mod text;
 mod ui;
 

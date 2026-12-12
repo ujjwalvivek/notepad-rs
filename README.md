@@ -52,6 +52,12 @@ everything else one gesture away.
 | ![File picker](docs/screenshots/picker.png) | ![Welcome page](docs/screenshots/welcome.png) |
 | **File picker.** Places, drives, a clickable path, Name / Modified / Size. Type to filter or paste a path. | **Welcome.** Brand, version and the few keys worth knowing; reopen it any time from the command bar. |
 
+![Terminal page with two sessions](docs/screenshots/terminal.png)
+
+**Terminal.** `` Ctrl+` `` opens your shell in place of the text, in the open
+folder (or the current file's folder). Sessions sit in chips, keep running
+when the page is closed, and frames from TUIs are drawn as crisp strokes.
+
 
 ## What it does
 
@@ -85,6 +91,14 @@ everything else one gesture away.
   wrote. Agents are command lines in `settings.ini`
   (`agent.claude = npx -y @agentclientprotocol/claude-agent-acp`,
   `agent.opencode = opencode acp`).
+- **Terminal:** `` Ctrl+` `` opens PowerShell 7 (or Windows PowerShell /
+  cmd, or `terminal_shell` from settings) on Windows' pseudoconsole, in
+  the open folder, else the current file's folder; hover a folder in the
+  rail for a terminal right there. Our own VT screen: 256 / true color,
+  styles, alternate screen (MS Edit, vim, less), 10K lines of scrollback,
+  selection and copy / paste, Nerd Font prompt icons when one is
+  installed, and colors kept readable on every theme. Several sessions run
+  side by side and keep running while the page is closed.
 - **Logs:** `follow` in the footer (or *Follow File*) tails a growing file
   like `tail -f`; errors and warnings are colored.
 - **Small comforts:** *Format / Minify JSON*; `F5` inserts the time and
@@ -96,17 +110,18 @@ everything else one gesture away.
 
 | | |
 | --- | --- |
-| Anywhere | `Ctrl+K` / `Ctrl+P` go to file · `Ctrl+Shift+O` go to symbol · `Ctrl+Shift+G` source control · `Ctrl+Shift+A` agent · `Ctrl+Shift+P` commands · `Ctrl+B` pin rail · `Alt` menu · `Ctrl+,` settings |
+| Anywhere | `Ctrl+K` / `Ctrl+P` go to file · `Ctrl+Shift+O` go to symbol · `Ctrl+Shift+G` source control · `Ctrl+Shift+A` agent · `` Ctrl+` `` terminal · `Ctrl+Shift+P` commands · `Ctrl+B` pin rail · `Alt` menu · `Ctrl+,` settings |
 | Files | `Ctrl+N` new · `Ctrl+O` open · `Ctrl+S` save · `Ctrl+Shift+S` save as · `Ctrl+W` close · `Ctrl+Shift+T` reopen closed · `Ctrl+Tab` next |
 | Find | `Ctrl+F` find · `Ctrl+H` replace · `F3` / `Shift+F3` next/prev · `Alt+C/W/R` case/word/regex · `Ctrl+G` go to line |
 | Multi-cursor | `Ctrl+D` next occurrence · `Ctrl+Shift+L` all occurrences · `Ctrl+Alt+↑/↓` add caret · `Esc` single caret |
 | Lines | `Alt+↑/↓` move · `Ctrl+Shift+D` duplicate · `Ctrl+Shift+K` delete · `Ctrl+L` select · `Ctrl+/` comment |
 | Split | `Ctrl+\` split / unsplit · `F6` other pane · drag a file from the rail onto the page |
+| Terminal | `` Ctrl+` `` open / close · `Ctrl+Shift+T` new session · `Ctrl+Shift+W` close session · `Ctrl+Tab` next session · `Ctrl+C` copy (with a selection, else interrupt) · `Ctrl+V` / right-click paste · `Shift+PgUp/PgDn` history |
 | View | `Alt+Z` wrap · `Ctrl+=` / `Ctrl+-` / `Ctrl+0` zoom · `Ctrl+Shift+[` / `]` fold · `Alt+0` fold all · `Ctrl+F2` / `F2` bookmarks |
 
 Settings live in `settings.ini` (`Ctrl+,` opens it in a tab; saving applies
 it): font size, theme (`dark`, `light`, `rose`), wrap, whitespace, session
-restore, rail, secret masking, sticky scroll.
+restore, rail, secret masking, sticky scroll, terminal shell.
 
 ### Replace Windows Notepad everywhere
 

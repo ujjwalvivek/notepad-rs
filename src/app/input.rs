@@ -42,6 +42,13 @@ impl App {
             }
             self.menu = None;
         }
+        // The terminal takes nearly every key (Esc, F-keys, Ctrl+letters).
+        if self.term_open && self.focus == Focus::Terminal && !self.alt_menu {
+            if self.term_key(k, mods) {
+                host.invalidate();
+                return true;
+            }
+        }
         if k == VK_ESCAPE && (self.alt_menu || (self.rail_open && self.focus == Focus::Editor && self.bar.is_none())) {
             self.alt_menu = false;
             self.rail_open = false;
@@ -159,7 +166,7 @@ impl App {
                     return true;
                 }
             }
-            Focus::Editor | Focus::Picker | Focus::Git | Focus::Agent => {}
+            Focus::Editor | Focus::Picker | Focus::Git | Focus::Agent | Focus::Terminal => {}
         }
         if self.focus == Focus::Editor && k == VK_RETURN && self.docs[self.active].results.is_some() {
             self.open_result();
@@ -335,6 +342,7 @@ impl App {
             Focus::Picker => self.picker_char(c),
             Focus::Git => self.git_char(c),
             Focus::Agent => self.agent_char(c),
+            Focus::Terminal => self.term_char(c),
             Focus::RailFilter => {
                 self.rail_filter.char(c);
                 self.rail_scroll = 0.0;
@@ -424,6 +432,15 @@ impl App {
             self.rail_open = false;
         }
         let Some(target) = target else { return };
+        if self.term_open
+            && matches!(target, Target::TermPage | Target::TermTab(_) | Target::TermTabClose(_) | Target::TermNew | Target::TermClose | Target::TermLive | Target::TermCwd)
+        {
+            if matches!(button, Button::Left | Button::Right) {
+                self.term_click(host, target, x, y, clicks, button == Button::Right);
+            }
+            host.invalidate();
+            return;
+        }
         if self.agent_open
             && matches!(
                 target,
@@ -515,6 +532,11 @@ impl App {
                     self.open_link(&url);
                 }
             }
+            (Target::TreeTerminal(k), Button::Left) => {
+                if let Some(row) = k.checked_sub(self.tree_first).and_then(|j| self.tree_rows.get(j)).cloned() {
+                    self.open_terminal(Some(row.path));
+                }
+            }
             (Target::TreeRow(k), Button::Left) => {
                 if let Some(row) = k.checked_sub(self.tree_first).and_then(|j| self.tree_rows.get(j)).cloned() {
                     if row.is_dir {
@@ -522,6 +544,7 @@ impl App {
                             tree.toggle(&row.path);
                         }
                     } else {
+                        self.close_terminal();
                         self.open_path(&row.path);
                         self.focus = Focus::Editor;
                         if !self.rail_pinned {
@@ -547,6 +570,7 @@ impl App {
                 }
                 self.tab_drag = Some((t, y, false));
                 host.capture();
+                self.close_terminal();
                 self.focus = Focus::Editor;
                 if self.find.open {
                     self.run_search();
@@ -621,6 +645,7 @@ impl App {
             (Target::Status(StatusItem::Follow), Button::Left) => self.exec(host, Command::ToggleFollow),
             (Target::Status(StatusItem::Branch), Button::Left) => self.open_git(),
             (Target::Status(StatusItem::Agent), Button::Left) => self.open_agent(),
+            (Target::Status(StatusItem::Terminal), Button::Left) => self.open_terminal(None),
             (Target::Status(item), Button::Left) => self.open_menu(MenuKind::Status(item), (x, y), true),
             _ => {}
         }
@@ -628,6 +653,11 @@ impl App {
 
     pub(super) fn on_mouse_move(&mut self, host: &mut Host, x: f32, y: f32) {
         self.mouse = Some((x, y));
+        if self.term.selecting {
+            self.term_drag(x, y);
+            host.invalidate();
+            return;
+        }
         if self.divider_drag {
             let a = self.content_rect();
             // Ratio is the left pane's share.
@@ -739,6 +769,10 @@ impl App {
     }
 
     pub(super) fn on_mouse_up(&mut self, host: &mut Host) {
+        if self.term_mouse_up() {
+            host.release_capture();
+            host.invalidate();
+        }
         if let Some((index, _, moved)) = self.tab_drag.take() {
             host.release_capture();
             let (mx, _) = self.mouse.unwrap_or((0.0, 0.0));
@@ -792,7 +826,8 @@ impl App {
                 Target::AgentPage | Target::AgentInput | Target::AgentLink(_) | Target::AgentOption(..) | Target::AgentDiff(..) | Target::AgentCopy(_)
                 | Target::AgentCopyCode(..) | Target::AgentToggle(_) | Target::AgentGroup(_),
             ) => self.agent_wheel(dy),
-            Some(Target::TreeRow(_)) => {
+            Some(Target::TermPage | Target::TermLive) => self.term_wheel(dy),
+            Some(Target::TreeRow(_) | Target::TreeTerminal(_)) => {
                 self.tree_scroll = (self.tree_scroll - dy * 3.0 * 26.0).max(0.0);
             }
             Some(Target::Tab(_) | Target::TabClose(_) | Target::NewTab | Target::RailPanel | Target::RailRecent(_) | Target::RailSection(_)) => {
