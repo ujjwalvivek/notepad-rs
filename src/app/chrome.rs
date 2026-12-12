@@ -270,7 +270,7 @@ impl App {
             let icon = match target {
                 StatusItem::Branch => Some(Icon::Branch),
                 StatusItem::Terminal => Some(Icon::Terminal),
-                StatusItem::Agent => Some(Icon::Spark),
+                StatusItem::Agent => Some(Icon::Robot),
                 _ => None,
             };
             let text_w = if label.is_empty() { 0.0 } else { self.gfx.measure(&label, Font::UiSmall) };
