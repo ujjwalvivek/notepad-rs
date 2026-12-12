@@ -484,6 +484,7 @@ impl App {
             hits.push((r, Target::TermCwd));
             chips_end = r.x - 10.0;
         }
+        // Status dots sit on the text's x-height (not the box middle).
         // Which session chips fit (the current one always does); the rest
         // go behind a "+N" chip that lists them.
         let n = self.term.sessions.len();
@@ -524,7 +525,7 @@ impl App {
             } else {
                 t.git_added
             };
-            gfx.fill(Rect::new(r.x + 10.0, r.y + 10.5, 5.0, 5.0), dot);
+            gfx.fill(Rect::new(r.x + 10.0, r.y + 12.0, 5.0, 5.0), dot);
             gfx.text(&label, Font::Ui, Rect::new(r.x + 22.0, r.y, w - 46.0, 26.0), if current || hot { t.text } else { t.text_muted }, Align::Left);
             hits.push((r, Target::TermTab(i)));
             let xr = Rect::new(r.right() - 22.0, r.y + 5.0, 16.0, 16.0);
@@ -547,7 +548,7 @@ impl App {
             gfx.fill(r, if hot { t.hover } else { t.editor_bg });
             gfx.sketch_rect(r, if hot { t.text_muted } else { t.border_strong }, 1.0, 78);
             if busy {
-                gfx.fill(Rect::new(r.x + 9.0, r.y + 10.5, 5.0, 5.0), t.accent);
+                gfx.fill(Rect::new(r.x + 9.0, r.y + 12.0, 5.0, 5.0), t.accent);
             }
             gfx.text(&label, Font::Ui, Rect::new(r.x + 18.0, r.y, w - 22.0, 26.0), if hot { t.text } else { t.text_muted }, Align::Left);
             hits.push((r, Target::TermMore));
@@ -756,7 +757,7 @@ impl App {
             let r = Rect::new(body.x + (body.w - w) / 2.0, body.bottom() - 36.0, w, 24.0);
             gfx.fill(r, t.editor_bg);
             gfx.sketch_rect(r, if s.error.is_some() { t.danger.alpha(0.7) } else { t.border_strong }, 1.0, 75);
-            gfx.fill(Rect::new(r.x + 10.0, r.y + 9.5, 5.0, 5.0), if s.error.is_some() { t.danger } else { t.text_dim });
+            gfx.fill(Rect::new(r.x + 10.0, r.y + 11.0, 5.0, 5.0), if s.error.is_some() { t.danger } else { t.text_dim });
             gfx.text(&label, Font::UiSmall, Rect::new(r.x + 20.0, r.y, r.w - 26.0, r.h), t.text_muted, Align::Left);
         }
         self.hits.extend(hits);
