@@ -99,7 +99,6 @@ pub trait Handler: Any {
     fn hit(&self, x: f32, y: f32) -> Hit;
     fn cursor(&self, x: f32, y: f32) -> Cursor;
     fn ime_rect(&mut self) -> Option<Rect>;
-    fn as_any(&mut self) -> &mut dyn Any;
 }
 
 /// Window services available to the handler while it runs.
@@ -208,16 +207,6 @@ thread_local! {
 /// Queue work to run once the current message's borrow is released.
 pub fn defer(f: impl FnOnce() + 'static) {
     DEFERRED.with(|d| d.borrow_mut().push_back(Box::new(f)));
-}
-
-/// Borrow the installed handler as its concrete type.
-pub fn with<H: Handler, R>(f: impl FnOnce(&mut H, &mut Host) -> R) -> Option<R> {
-    STATE.with(|s| {
-        let mut guard = s.try_borrow_mut().ok()?;
-        let (handler, host) = guard.as_mut()?;
-        let h = handler.as_any().downcast_mut::<H>()?;
-        Some(f(h, host))
-    })
 }
 
 fn drain_deferred() {

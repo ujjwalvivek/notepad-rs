@@ -53,6 +53,12 @@ impl App {
             host.invalidate();
             return true;
         }
+        if self.picker.is_some() && self.focus == Focus::Picker {
+            if self.picker_key(host, k, mods) {
+                host.invalidate();
+                return true;
+            }
+        }
         // Focused text inputs get first pick.
         match self.focus {
             Focus::Bar => {
@@ -141,7 +147,7 @@ impl App {
                     return true;
                 }
             }
-            Focus::Editor => {}
+            Focus::Editor | Focus::Picker => {}
         }
         if self.focus == Focus::Editor && k == VK_RETURN && self.docs[self.active].results.is_some() {
             self.open_result();
@@ -314,6 +320,7 @@ impl App {
                 }
                 self.refilter_bar();
             }
+            Focus::Picker => self.picker_char(c),
             Focus::RailFilter => {
                 self.rail_filter.char(c);
                 self.rail_scroll = 0.0;
@@ -403,6 +410,19 @@ impl App {
             self.rail_open = false;
         }
         let Some(target) = target else { return };
+        if self.picker.is_some() {
+            if matches!(
+                target,
+                Target::PickerRow(_) | Target::PickerPlace(_) | Target::PickerCrumb(_) | Target::PickerUp | Target::PickerBack
+                    | Target::PickerInput | Target::PickerConfirm | Target::PickerCancel | Target::PickerPage
+            ) {
+                if button == Button::Left {
+                    self.focus = Focus::Picker;
+                    self.picker_click(host, target, x, clicks, mods.shift);
+                }
+                return;
+            }
+        }
         match (target, button) {
             (Target::MenuBar(b), Button::Left) => self.open_bar_menu(b),
             (Target::Tab(t), Button::Middle) | (Target::TabClose(t), Button::Middle) => self.request_close_tab(host, t),
@@ -717,6 +737,7 @@ impl App {
             return;
         }
         match target {
+            Some(Target::PickerRow(_) | Target::PickerPage) => self.picker_wheel(dy),
             Some(Target::TreeRow(_)) => {
                 self.tree_scroll = (self.tree_scroll - dy * 3.0 * 26.0).max(0.0);
             }

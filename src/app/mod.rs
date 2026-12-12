@@ -16,9 +16,9 @@ mod folder;
 mod markdown;
 mod motion;
 mod overlays;
+mod picker;
 mod welcome;
 
-use std::any::Any;
 use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::HWND;
@@ -26,7 +26,7 @@ use windows::Win32::Foundation::HWND;
 use crate::editor::view::{PaintOpts, Zone};
 use crate::gfx::{Gfx, Rect};
 use crate::platform::window::{self, Cursor, Event, Handler, Hit, Host};
-use crate::platform::{clipboard, dialogs};
+use crate::platform::clipboard;
 use crate::text::buffer::Selection;
 use crate::text::encoding::{Encoding, Eol};
 use crate::text::search::SearchOptions;
@@ -96,6 +96,16 @@ pub enum Target {
     PreviewClose,
     /// A link in the markdown preview (index into `preview_links`).
     PreviewLink(usize),
+    // In-editor file picker.
+    PickerPage,
+    PickerRow(usize),
+    PickerPlace(usize),
+    PickerCrumb(usize),
+    PickerUp,
+    PickerBack,
+    PickerInput,
+    PickerConfirm,
+    PickerCancel,
     CmdPill,
     RailPanel,
     RailPin,
@@ -137,6 +147,8 @@ pub enum Focus {
     Bar,
     /// The rail's filter box.
     RailFilter,
+    /// The in-editor file / folder picker.
+    Picker,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -253,6 +265,7 @@ pub struct App {
     tree_scroll: f32,
     pub rail_filter: TextInput,
     preview_links: Vec<String>,
+    picker: Option<picker::Picker>,
     title_cache: String,
     first_frame: bool,
     hwnd: HWND,
@@ -367,6 +380,7 @@ impl App {
             tree_scroll: 0.0,
             rail_filter: TextInput::new("Filter files"),
             preview_links: Vec::new(),
+            picker: None,
             title_cache: String::new(),
             first_frame: false,
             hwnd,
@@ -649,35 +663,22 @@ impl App {
 
     /// Save As dialog (deferred: it runs a nested message loop). `then`
     /// runs after a successful save (e.g. close the tab).
+    /// Save As: the in-editor picker. `then` runs after a successful save
+    /// (e.g. close the tab).
     fn save_as(&mut self, _host: &Host, i: usize, then: Option<fn(&mut App, &mut Host, u64)>) {
         let doc = &self.docs[i];
         let id = doc.id;
-        let dir = doc.path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf)).or_else(|| std::env::current_dir().ok());
         let name = match &doc.path {
             Some(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
             None => {
                 // Suggest the first line as the file name, like Notepad.
                 let first = doc.editor.buffer.line_text(0);
                 let clean: String = first.chars().filter(|c| c.is_alphanumeric() || " -_".contains(*c)).take(40).collect();
-                if clean.trim().is_empty() { format!("Untitled-{}", doc.untitled) } else { clean.trim().to_string() }
+                let stem = if clean.trim().is_empty() { format!("Untitled-{}", doc.untitled) } else { clean.trim().to_string() };
+                format!("{stem}.txt")
             }
         };
-        let hwnd = self.hwnd;
-        window::defer(move || {
-            let chosen = dialogs::save_file(hwnd, dir.as_deref(), &name);
-            if let Some(path) = chosen {
-                window::with(|app: &mut App, host| {
-                    if let Some(i) = app.docs.iter().position(|d| d.id == id) {
-                        if app.save_to(host, i, &path) {
-                            if let Some(f) = then {
-                                f(app, host, id);
-                            }
-                        }
-                    }
-                    host.invalidate();
-                });
-            }
-        });
+        self.open_picker(picker::PickMode::SaveAs(id, then), &name);
     }
 
     fn request_close_tab(&mut self, host: &Host, i: usize) {
@@ -1274,20 +1275,7 @@ impl App {
         let mut reveal = false;
         match cmd {
             NewTab => self.new_tab(),
-            Open => {
-                let hwnd = self.hwnd;
-                let dir = self.doc().path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf));
-                window::defer(move || {
-                    let paths = dialogs::open_files(hwnd, dir.as_deref());
-                    window::with(|app: &mut App, host| {
-                        for p in &paths {
-                            app.open_path(p);
-                        }
-                        app.schedule_persist(host);
-                        host.invalidate();
-                    });
-                });
-            }
+            Open => self.open_picker(picker::PickMode::Open, ""),
             Save => {
                 self.save_index(host, i);
             }
@@ -1558,23 +1546,7 @@ impl App {
                 ed.view.invalidate();
             }
             About => self.open_welcome(),
-            OpenFolder => {
-                let hwnd = self.hwnd;
-                let dir = self.folder.as_ref().map(|f| f.root.clone()).or_else(|| self.doc().path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf)));
-                window::defer(move || {
-                    if let Some(root) = dialogs::pick_folder(hwnd, dir.as_deref()) {
-                        window::with(|app: &mut App, host| {
-                            app.folder = Some(folder::FolderTree::new(root));
-                            app.folder_collapsed = false;
-                            if !app.rail_pinned {
-                                app.rail_open = true;
-                            }
-                            app.schedule_persist(host);
-                            host.invalidate();
-                        });
-                    }
-                });
-            }
+            OpenFolder => self.open_picker(picker::PickMode::Folder, ""),
             FindInFolder => self.open_bar("#"),
             ToggleMarkdownPreview => {
                 self.md_preview = !self.md_preview;
@@ -1688,9 +1660,6 @@ impl Handler for App {
         self.ime()
     }
 
-    fn as_any(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 impl App {
@@ -1839,6 +1808,10 @@ impl App {
             crate::prof("first frame: editor painted");
         }
         self.paint_other_pane();
+        if self.picker.is_some() {
+            let area = self.content_rect();
+            self.paint_picker(area);
+        }
 
         // No bands: text flows to the edges and softly fades out under the
         // floating chips.
@@ -1917,7 +1890,7 @@ impl App {
                 Zone::Text => Cursor::IBeam,
                 _ => Cursor::Arrow,
             },
-            Some(Target::FindInput | Target::ReplaceInput | Target::BarInput | Target::OtherPane) => Cursor::IBeam,
+            Some(Target::FindInput | Target::ReplaceInput | Target::BarInput | Target::OtherPane | Target::PickerInput) => Cursor::IBeam,
             Some(Target::Divider) => Cursor::SizeWE,
             Some(Target::PreviewLink(_)) => Cursor::Hand,
             _ => Cursor::Arrow,
