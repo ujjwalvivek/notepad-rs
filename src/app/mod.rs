@@ -139,6 +139,13 @@ pub enum Target {
     AgentAttach,
     AgentSlash,
     AgentCommand(usize),
+    AgentCopy(usize),
+    AgentCopyCode(usize, usize),
+    AgentToggle(usize),
+    AgentModeMenu,
+    AgentModelMenu,
+    AgentMenuItem(usize),
+    AgentSelToggle,
     // Source control page.
     GitPage,
     GitRow(usize),

@@ -39,8 +39,12 @@ pub enum State {
 enum Pend {
     Init,
     NewSession,
+    /// session/load of a remembered thread.
+    Load(String),
     Prompt,
     Auth,
+    /// set_mode / set_model: only errors matter.
+    Setting,
 }
 
 /// A file the agent wrote this session.
@@ -61,10 +65,21 @@ struct Md {
 }
 
 enum Item {
-    User { text: String, md: Md },
+    User { text: String, md: Md, msg: Option<String> },
     Agent { text: String, md: Md, msg: Option<String> },
-    Thought { text: String },
-    Tool { id: String, title: String, kind: String, status: String, locations: Vec<(PathBuf, Option<usize>)>, diffs: Vec<(PathBuf, Option<String>, String)>, output: String },
+    Thought { text: String, md: Md, open: bool },
+    Tool {
+        id: String,
+        title: String,
+        kind: String,
+        status: String,
+        locations: Vec<(PathBuf, Option<usize>)>,
+        diffs: Vec<(PathBuf, Option<String>, String)>,
+        output: String,
+        /// What the tool was asked to do (command, path, query...).
+        input: String,
+        open: bool,
+    },
     Plan(Vec<(String, String)>),
     Permission { rpc: Value, title: String, options: Vec<(String, String, String)>, answer: Option<String> },
     Notice { text: String, error: bool },
@@ -117,6 +132,21 @@ pub struct AgentPage {
     turns: usize,
     /// Context usage: (used, size, cost).
     usage: Option<(u64, u64, Option<String>)>,
+    /// Session modes / models the agent offers: (id, name).
+    modes: Vec<(String, String)>,
+    mode: Option<String>,
+    models: Vec<(String, String)>,
+    model: Option<String>,
+    /// Mode / model dropdown open (true = modes).
+    menu: Option<bool>,
+    /// The agent can reload past sessions; accepts embedded text resources.
+    can_load: bool,
+    embedded: bool,
+    /// Pick the remembered thread back up when the agent is ready.
+    resume: bool,
+    include_sel: bool,
+    /// Last copied (item, code block or usize::MAX for the message).
+    copied: Option<(usize, usize)>,
     scroll: f32,
     stick: bool,
     include_file: bool,
@@ -168,6 +198,40 @@ impl AgentPage {
         }
     }
 
+    /// Modes / models from session/new or session/load.
+    fn read_session_extras(&mut self, r: &Value) {
+        if let Some(m) = r.get("modes").filter(|m| !m.is_null()) {
+            self.modes = m["availableModes"]
+                .as_array()
+                .map(|a| a.iter().map(|x| (x["id"].as_str().unwrap_or("").to_string(), x["name"].as_str().unwrap_or("").to_string())).collect())
+                .unwrap_or_default();
+            self.mode = m["currentModeId"].as_str().map(str::to_string);
+        }
+        if let Some(m) = r.get("models").filter(|m| !m.is_null()) {
+            self.models = m["availableModels"]
+                .as_array()
+                .map(|a| a.iter().map(|x| (x["modelId"].as_str().unwrap_or("").to_string(), x["name"].as_str().unwrap_or("").to_string())).collect())
+                .unwrap_or_default();
+            self.model = m["currentModelId"].as_str().map(str::to_string);
+        }
+    }
+
+    fn set_mode(&mut self, id: String) {
+        if let (Some(c), Some(sid)) = (&mut self.conn, self.session.clone()) {
+            let rid = c.request("session/set_mode", json!({ "sessionId": sid, "modeId": id }));
+            self.pending.insert(rid, Pend::Setting);
+            self.mode = Some(id);
+        }
+    }
+
+    fn set_model(&mut self, id: String) {
+        if let (Some(c), Some(sid)) = (&mut self.conn, self.session.clone()) {
+            let rid = c.request("session/set_model", json!({ "sessionId": sid, "modelId": id }));
+            self.pending.insert(rid, Pend::Setting);
+            self.model = Some(id);
+        }
+    }
+
     pub fn needs_you(&self) -> bool {
         self.items.iter().any(|i| matches!(i, Item::Permission { answer: None, .. }))
     }
@@ -181,11 +245,11 @@ impl AgentPage {
                 let user = kind == "user_message_chunk";
                 match self.items.last_mut() {
                     Some(Item::Agent { text: t, msg: m, .. }) if !user && (msg.is_none() || *m == msg) => t.push_str(text),
-                    Some(Item::User { text: t, .. }) if user => t.push_str(text),
+                    Some(Item::User { text: t, msg: m, .. }) if user && (msg.is_none() || *m == msg) => t.push_str(text),
                     _ => {
                         let md = self.md();
                         if user {
-                            self.push(Item::User { text: text.to_string(), md });
+                            self.push(Item::User { text: text.to_string(), md, msg });
                         } else {
                             self.push(Item::Agent { text: text.to_string(), md, msg });
                         }
@@ -196,8 +260,11 @@ impl AgentPage {
             "agent_thought_chunk" => {
                 let Some(text) = text_of(&u["content"]) else { return };
                 match self.items.last_mut() {
-                    Some(Item::Thought { text: t }) => t.push_str(text),
-                    _ => self.push(Item::Thought { text: text.to_string() }),
+                    Some(Item::Thought { text: t, .. }) => t.push_str(text),
+                    _ => {
+                        let md = self.md();
+                        self.push(Item::Thought { text: text.to_string(), md, open: false });
+                    }
                 }
             }
             "tool_call" | "tool_call_update" => {
@@ -214,11 +281,16 @@ impl AgentPage {
                             locations: Vec::new(),
                             diffs: Vec::new(),
                             output: String::new(),
+                            input: String::new(),
+                            open: false,
                         });
                         self.items.len() - 1
                     }
                 };
-                if let Item::Tool { title, kind, status, locations, diffs, output, .. } = &mut self.items[idx] {
+                if let Item::Tool { title, kind, status, locations, diffs, output, input, .. } = &mut self.items[idx] {
+                    if !u["rawInput"].is_null() && u.get("rawInput").is_some() {
+                        *input = input_summary(&u["rawInput"]);
+                    }
                     if let Some(t) = u["title"].as_str() {
                         *title = t.to_string();
                     }
@@ -259,6 +331,9 @@ impl AgentPage {
                     }
                 }
             }
+            "current_mode_update" => {
+                self.mode = u["currentModeId"].as_str().map(str::to_string);
+            }
             "available_commands_update" => {
                 self.commands = u["availableCommands"]
                     .as_array()
@@ -298,7 +373,10 @@ impl App {
     pub(super) fn open_agent(&mut self) {
         if self.agent.is_none() {
             let (name, cmd) = self.settings.agents.first().cloned().unwrap_or_else(|| ("claude".into(), String::new()));
-            self.start_agent(name, cmd);
+            self.start_agent(name, cmd, true);
+        }
+        if let Some(page) = &mut self.agent {
+            page.include_sel = true;
         }
         self.agent_open = true;
         self.focus = Focus::Agent;
@@ -328,7 +406,7 @@ impl App {
             .unwrap_or_else(|| PathBuf::from("C:\\"))
     }
 
-    fn start_agent(&mut self, name: String, cmd: String) {
+    fn start_agent(&mut self, name: String, cmd: String, resume: bool) {
         let cwd = self.agent_cwd();
         self.agent_gen += 1;
         let gen = self.agent_gen;
@@ -351,6 +429,16 @@ impl App {
             started: std::time::Instant::now(),
             turns: 0,
             usage: None,
+            modes: Vec::new(),
+            mode: None,
+            models: Vec::new(),
+            model: None,
+            menu: None,
+            can_load: false,
+            embedded: false,
+            resume,
+            include_sel: true,
+            copied: None,
             scroll: 0.0,
             stick: true,
             include_file: true,
@@ -436,9 +524,39 @@ impl App {
                                             .collect()
                                     })
                                     .unwrap_or_default();
-                                self.agent_new_session(&mut page);
+                                let caps = &v["result"]["agentCapabilities"];
+                                page.can_load = caps["loadSession"].as_bool().unwrap_or(false);
+                                page.embedded = caps["promptCapabilities"]["embeddedContext"].as_bool().unwrap_or(false);
+                                // Pick the last thread back up when the agent can.
+                                let last = if page.resume && page.can_load { last_thread(&page.name, &page.cwd) } else { None };
+                                match (last, &mut page.conn) {
+                                    (Some(sid), Some(c)) => {
+                                        let cwd = page.cwd.to_string_lossy().into_owned();
+                                        let rid = c.request("session/load", json!({ "sessionId": sid, "cwd": cwd, "mcpServers": [] }));
+                                        page.pending.insert(rid, Pend::Load(sid));
+                                    }
+                                    _ => self.agent_new_session(&mut page),
+                                }
                             }
                         },
+                        Some(Pend::Load(sid)) => match error {
+                            Some(_) => {
+                                remember_thread(&page.name, &page.cwd, None);
+                                page.notice("Couldn't reopen the last thread; starting a new one", false);
+                                self.agent_new_session(&mut page);
+                            }
+                            None => {
+                                page.session = Some(sid);
+                                page.read_session_extras(&v["result"]);
+                                page.state = State::Ready;
+                                page.notice("Reopened your last thread", false);
+                            }
+                        },
+                        Some(Pend::Setting) => {
+                            if let Some(e) = error {
+                                page.notice(e["message"].as_str().unwrap_or("The agent refused that setting").to_string(), true);
+                            }
+                        }
                         Some(Pend::NewSession) => match error {
                             Some(e) if e["code"].as_i64() == Some(-32000) => {
                                 page.state = State::NeedsAuth;
@@ -451,6 +569,10 @@ impl App {
                             }
                             None => {
                                 page.session = v["result"]["sessionId"].as_str().map(str::to_string);
+                                page.read_session_extras(&v["result"]);
+                                if let Some(sid) = &page.session {
+                                    remember_thread(&page.name, &page.cwd, Some(sid));
+                                }
                                 page.state = State::Ready;
                                 page.notice(format!("{} is ready", agent_title(&page.name)), false);
                             }
@@ -620,6 +742,17 @@ impl App {
             }
         }
         attached.dedup();
+        if page.include_sel {
+            if let Some((path, a, b, sel)) = self.selection_ctx() {
+                let name = path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "untitled".into());
+                if page.embedded {
+                    let uri = path.as_ref().map(|p| format!("{}#L{a}-{b}", acp::file_uri(p))).unwrap_or_else(|| format!("untitled:{name}#L{a}-{b}"));
+                    blocks.push(json!({ "type": "resource", "resource": { "uri": uri, "text": sel, "mimeType": "text/plain" } }));
+                } else {
+                    blocks.push(json!({ "type": "text", "text": format!("Selected in {name}, lines {a}-{b}:\n```\n{sel}\n```") }));
+                }
+            }
+        }
         for p in &attached {
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             blocks.push(json!({ "type": "resource_link", "uri": acp::file_uri(p), "name": name }));
@@ -632,7 +765,7 @@ impl App {
                 page.history.push(text.clone());
             }
             page.hist = None;
-            page.push(Item::User { text, md });
+            page.push(Item::User { text, md, msg: None });
             page.state = State::Working;
             page.turns += 1;
             page.popup = None;
@@ -658,6 +791,17 @@ impl App {
             if k == VK_ESCAPE {
                 page.review = None;
             }
+            return true;
+        }
+        if page.menu.is_some() && k == VK_ESCAPE {
+            page.menu = None;
+            return true;
+        }
+        // Shift+Tab: next mode (Claude Code's plan / accept-edits cycle).
+        if k == VK_TAB && mods.shift && page.popup.is_none() && !page.modes.is_empty() {
+            let i = page.mode.as_ref().and_then(|m| page.modes.iter().position(|(id, _)| id == m)).map(|i| (i + 1) % page.modes.len()).unwrap_or(0);
+            let id = page.modes[i].0.clone();
+            page.set_mode(id);
             return true;
         }
         // Completion list first.
@@ -805,13 +949,53 @@ impl App {
     }
 
     pub(super) fn agent_click(&mut self, host: &mut Host, target: Target, x: f32, y: f32, clicks: u32, shift: bool) {
+        let hwnd = self.hwnd;
         let Some(page) = &mut self.agent else { return };
+        if !matches!(target, Target::AgentModeMenu | Target::AgentModelMenu | Target::AgentMenuItem(_)) {
+            page.menu = None;
+        }
         match target {
             Target::AgentInput => {
                 page.input.click(x, y, shift, clicks);
                 page.popup = None;
             }
             Target::AgentPopup(i) => self.agent_accept(i),
+            Target::AgentCopy(k) => {
+                let text = match page.items.get(k) {
+                    Some(Item::User { text, .. } | Item::Agent { text, .. } | Item::Thought { text, .. }) => Some(text.clone()),
+                    _ => None,
+                };
+                if let Some(text) = text {
+                    crate::platform::clipboard::set(hwnd, &text);
+                    page.copied = Some((k, usize::MAX));
+                }
+            }
+            Target::AgentCopyCode(k, j) => {
+                if let Some(Item::Agent { md, .. }) = page.items.get(k) {
+                    if let Some((_, _, code)) = md.cache.as_ref().and_then(|c| c.code_blocks().into_iter().nth(j)) {
+                        crate::platform::clipboard::set(hwnd, &code);
+                        page.copied = Some((k, j));
+                    }
+                }
+            }
+            Target::AgentToggle(k) => match page.items.get_mut(k) {
+                Some(Item::Tool { open, .. } | Item::Thought { open, .. }) => *open = !*open,
+                _ => {}
+            },
+            Target::AgentModeMenu => page.menu = if page.menu == Some(true) { None } else { Some(true) },
+            Target::AgentModelMenu => page.menu = if page.menu == Some(false) { None } else { Some(false) },
+            Target::AgentMenuItem(i) => {
+                let modes = page.menu == Some(true);
+                page.menu = None;
+                if modes {
+                    if let Some((id, _)) = page.modes.get(i).cloned() {
+                        page.set_mode(id);
+                    }
+                } else if let Some((id, _)) = page.models.get(i).cloned() {
+                    page.set_model(id);
+                }
+            }
+            Target::AgentSelToggle => page.include_sel = !page.include_sel,
             Target::AgentChipRemove(i) => {
                 let tokens = mentions(&page.input.text(), &page.cwd);
                 if let Some((tok, _)) = tokens.get(i) {
@@ -850,7 +1034,7 @@ impl App {
             Target::AgentNew => {
                 let (name, cmd) = (page.name.clone(), page.cmd.clone());
                 self.agent = None;
-                self.start_agent(name, cmd);
+                self.start_agent(name, cmd, false);
             }
             Target::AgentSwitch => {
                 // Next configured agent, fresh thread.
@@ -858,7 +1042,7 @@ impl App {
                 let i = agents.iter().position(|(n, _)| *n == page.name).map(|i| (i + 1) % agents.len().max(1)).unwrap_or(0);
                 if let Some((name, cmd)) = agents.get(i).cloned() {
                     self.agent = None;
-                    self.start_agent(name, cmd);
+                    self.start_agent(name, cmd, true);
                 }
             }
             Target::AgentOption(item, k) => {
@@ -1146,6 +1330,51 @@ impl App {
             self.hits.push((r, Target::AgentContext));
             tx = r.right() + 6.0;
         }
+        // Selection chip: the selected text goes with the prompt while on.
+        if let Some((path, a, b, _)) = self.selection_ctx() {
+            let name = path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "untitled".into());
+            let label = if a == b { format!("{name}:{a}") } else { format!("{name}:{a}–{b}") };
+            let on = page.include_sel;
+            let lw = self.gfx.measure(&label, Font::UiSmall) + 32.0;
+            let r = Rect::new(tx, ty + 5.0, lw, 24.0);
+            let hot = self.hovered(r);
+            self.gfx.fill(r, if hot { t.hover } else { t.editor_bg });
+            self.gfx.sketch_rect(r, if on { t.accent.alpha(0.55) } else { t.border_strong }, 1.0, 171);
+            // A tiny "selected lines" glyph.
+            let ink = if on { t.accent } else { t.text_dim };
+            for (i, wd) in [8.0f32, 6.0, 8.0].iter().enumerate() {
+                self.gfx.fill(Rect::new(r.x + 9.0, r.y + 7.0 + i as f32 * 4.0, *wd, 2.0), ink);
+            }
+            self.gfx.text(&label, Font::UiSmall, Rect::new(r.x + 22.0, r.y, lw - 24.0, r.h), if on { t.text } else { t.text_dim }, Align::Left);
+            self.hits.push((r, Target::AgentSelToggle));
+            tx = r.right() + 6.0;
+        }
+        // Mode and model pickers (when the agent offers them).
+        let mut mode_chip: Option<Rect> = None;
+        let mut model_chip: Option<Rect> = None;
+        let pickers: [(bool, Option<String>); 2] = [
+            (true, (!page.modes.is_empty()).then(|| page.mode.as_ref().and_then(|m| page.modes.iter().find(|x| &x.0 == m)).map(|x| x.1.clone()).unwrap_or_else(|| "Mode".into()))),
+            (false, (!page.models.is_empty()).then(|| page.model.as_ref().and_then(|m| page.models.iter().find(|x| &x.0 == m)).map(|x| x.1.clone()).unwrap_or_else(|| "Model".into()))),
+        ];
+        for (modes, label) in pickers {
+            let Some(label) = label else { continue };
+            let lw = self.gfx.measure(&label, Font::UiSmall) + 46.0;
+            let r = Rect::new(tx, ty + 5.0, lw, 24.0);
+            let open = page.menu == Some(modes);
+            let hot = self.hovered(r) || open;
+            self.gfx.fill(r, if hot { t.hover } else { t.editor_bg });
+            self.gfx.sketch_rect(r, if hot { t.text_muted } else { t.border_strong }, 1.0, if modes { 172 } else { 173 });
+            self.gfx.icon(if modes { Icon::Spark } else { Icon::Files }, Rect::new(r.x + 8.0, r.y + 6.0, 12.0, 12.0), t.text_muted, 1.0);
+            self.gfx.text(&label, Font::UiSmall, Rect::new(r.x + 24.0, r.y, lw - 40.0 + 6.0, r.h), t.text, Align::Left);
+            self.gfx.icon(Icon::ChevronDown, Rect::new(r.right() - 14.0, r.y + 9.0, 7.0, 7.0), t.text_dim, 1.0);
+            self.hits.push((r, if modes { Target::AgentModeMenu } else { Target::AgentModelMenu }));
+            if modes {
+                mode_chip = Some(r);
+            } else {
+                model_chip = Some(r);
+            }
+            tx = r.right() + 6.0;
+        }
         let mut buttons: Vec<(&str, Icon, Target)> = vec![("Attach", Icon::Plus, Target::AgentAttach)];
         if !page.commands.is_empty() {
             buttons.push(("Commands", Icon::Spark, Target::AgentSlash));
@@ -1175,6 +1404,34 @@ impl App {
         let hw = self.gfx.measure(hint, Font::UiSmall) + 8.0;
         if sr.x - hw - 8.0 > tx {
             self.gfx.text(hint, Font::UiSmall, Rect::new(sr.x - hw - 8.0, ty + 3.0, hw, 28.0), t.text_dim, Align::Right);
+        }
+
+        // --- mode / model dropdown (opens upward from its chip)
+        if let Some(modes) = page.menu {
+            if let Some(anchor) = if modes { mode_chip } else { model_chip } {
+                let list = if modes { page.modes.clone() } else { page.models.clone() };
+                let current = if modes { page.mode.clone() } else { page.model.clone() };
+                let widest = list.iter().map(|(_, n)| self.gfx.measure(n, Font::Ui)).fold(0.0f32, f32::max);
+                let pw = (widest + 60.0).max(200.0);
+                let ph = list.len() as f32 * 28.0 + 12.0;
+                let pr = Rect::new(anchor.x, anchor.y - ph - 6.0, pw, ph);
+                self.hits.push((pr, Target::AgentPage));
+                self.gfx.fill(Rect::new(pr.x + 2.0, pr.y + 3.0, pr.w, pr.h), t.shadow);
+                self.gfx.fill(pr, t.overlay_bg);
+                self.gfx.sketch_rect(pr, t.border_strong, 1.0, 174);
+                for (i, (id, name)) in list.iter().enumerate() {
+                    let r = Rect::new(pr.x + 4.0, pr.y + 6.0 + i as f32 * 28.0, pw - 8.0, 28.0);
+                    let cur = current.as_deref() == Some(id.as_str());
+                    if self.hovered(r) {
+                        self.gfx.fill(r, t.hover);
+                    }
+                    if cur {
+                        self.gfx.fill_round(Rect::new(r.x + 10.0, r.y + 11.0, 6.0, 6.0), 3.0, t.accent);
+                    }
+                    self.gfx.text(name, Font::Ui, Rect::new(r.x + 26.0, r.y, r.w - 30.0, r.h), if cur { t.text } else { t.text_muted }, Align::Left);
+                    self.hits.push((r, Target::AgentMenuItem(i)));
+                }
+            }
         }
 
         // --- completion list above the composer
@@ -1405,19 +1662,32 @@ impl App {
     }
 
     fn agent_item_height(&mut self, page: &mut AgentPage, k: usize, col_w: f32) -> f32 {
-        let gfx_line = self.gfx.line_h;
+        let lh = self.gfx.line_h;
         let cwd = page.cwd.clone();
         match &mut page.items[k] {
-            Item::User { text, md } => ensure_md(&self.gfx, &self.theme, md, text, col_w - 28.0, &cwd) + 20.0,
+            Item::User { text, md, .. } => ensure_md(&self.gfx, &self.theme, md, text, col_w - 28.0, &cwd) + 20.0,
             Item::Agent { text, md, .. } => ensure_md(&self.gfx, &self.theme, md, text, col_w, &cwd),
-            Item::Thought { .. } => 22.0,
-            Item::Tool { locations, diffs, output, status, .. } => {
+            Item::Thought { text, md, open } => {
+                if *open {
+                    ensure_md(&self.gfx, &self.theme, md, text, col_w - 20.0, &cwd) + 26.0
+                } else {
+                    22.0
+                }
+            }
+            Item::Tool { locations, diffs, output, status, input, open, .. } => {
                 let mut h = 26.0;
                 if !locations.is_empty() || !diffs.is_empty() {
                     h += 26.0;
                 }
-                if status == "failed" && !output.is_empty() {
-                    h += gfx_line * output.lines().take(3).count() as f32 + 6.0;
+                if *open {
+                    if !input.is_empty() {
+                        h += lh * input.lines().take(12).count() as f32 + 14.0;
+                    }
+                    if !output.is_empty() {
+                        h += lh * output.lines().take(30).count() as f32 + 14.0;
+                    }
+                } else if status == "failed" && !output.is_empty() {
+                    h += lh * output.lines().take(3).count() as f32 + 6.0;
                 }
                 h
             }
@@ -1427,9 +1697,23 @@ impl App {
         }
     }
 
+    /// A small "Copy" chip (shows "Copied" right after a click).
+    fn copy_chip(&mut self, at: Rect, copied: bool, target: Target) {
+        let t = self.theme.clone();
+        let label = if copied { "Copied" } else { "Copy" };
+        let hot = self.hovered(at);
+        self.gfx.fill(at, if hot { t.active } else { t.overlay_bg });
+        self.gfx.sketch_rect(at, t.border_strong, 1.0, 170);
+        self.gfx.text(label, Font::UiSmall, at, if copied { t.git_added } else if hot { t.text } else { t.text_muted }, Align::Center);
+        self.hits.push((at, target));
+    }
+
     fn paint_agent_item(&mut self, page: &mut AgentPage, k: usize, r: Rect, _focused: bool) {
         let t = self.theme.clone();
+        let lh = self.gfx.line_h;
         let mut new_links: Vec<(Rect, String)> = Vec::new();
+        let hovered = self.hovered(r);
+        let copied = |j: usize| page.copied == Some((k, j));
         match &page.items[k] {
             Item::User { md, .. } => {
                 self.gfx.fill(r, t.hover);
@@ -1438,18 +1722,54 @@ impl App {
                 if let Some(c) = &md.cache {
                     new_links.extend(c.paint(&self.gfx, &t, Rect::new(r.x - 14.0, r.y - 10.0, r.w + 28.0, r.h + 10.0), 0.0));
                 }
+                if hovered {
+                    let was = copied(usize::MAX);
+                    self.copy_chip(Rect::new(r.right() - 66.0, r.y + 6.0, 58.0, 20.0), was, Target::AgentCopy(k));
+                }
             }
             Item::Agent { md, .. } => {
+                let blocks = md.cache.as_ref().map(|c| c.code_blocks()).unwrap_or_default();
                 if let Some(c) = &md.cache {
                     new_links.extend(c.paint(&self.gfx, &t, Rect::new(r.x - 28.0, r.y - 20.0, r.w + 56.0, r.h + 20.0), 0.0));
                 }
+                // Each code block copies on its own.
+                for (j, (top, h, _)) in blocks.iter().enumerate() {
+                    let block = Rect::new(r.x, r.y + top - 4.0, r.w, h + 4.0);
+                    if self.hovered(block) {
+                        let was = copied(j);
+                        self.copy_chip(Rect::new(block.right() - 66.0, block.y + 6.0, 58.0, 20.0), was, Target::AgentCopyCode(k, j));
+                    }
+                }
+                if hovered && !blocks.iter().any(|(top, h, _)| self.hovered(Rect::new(r.x, r.y + top - 4.0, r.w, h + 4.0))) {
+                    let was = copied(usize::MAX);
+                    self.copy_chip(Rect::new(r.right() - 66.0, r.y - 2.0, 58.0, 20.0), was, Target::AgentCopy(k));
+                }
             }
-            Item::Thought { text } => {
-                let first: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(140).collect();
+            Item::Thought { text, md, open } => {
+                let head = Rect::new(r.x, r.y, r.w, 22.0);
+                self.hits.push((head, Target::AgentToggle(k)));
                 self.gfx.icon(Icon::Spark, Rect::new(r.x, r.y + 5.0, 12.0, 12.0), t.text_dim, 1.0);
-                self.gfx.text(&format!("Thinking · {first}"), Font::UiSmall, Rect::new(r.x + 20.0, r.y, r.w - 20.0, r.h), t.text_dim, Align::Left);
+                self.gfx.icon(if *open { Icon::ChevronDown } else { Icon::ChevronRight }, Rect::new(r.x + 18.0, r.y + 7.0, 8.0, 8.0), t.text_dim, 1.0);
+                if *open {
+                    self.gfx.text("Thinking", Font::UiSmall, Rect::new(r.x + 32.0, r.y, r.w - 32.0, 22.0), t.text_dim, Align::Left);
+                    if let Some(c) = &md.cache {
+                        self.gfx.fill(Rect::new(r.x + 5.0, r.y + 26.0, 1.0, r.h - 28.0), t.border_strong);
+                        self.gfx.push_fade(0.65, 0.0, 0.0);
+                        c.paint(&self.gfx, &t, Rect::new(r.x + 20.0 - 28.0, r.y + 26.0 - 20.0, r.w - 20.0 + 56.0, r.h - 26.0 + 20.0), 0.0);
+                        self.gfx.pop_fade();
+                    }
+                } else {
+                    let first: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect();
+                    let hot = self.hovered(head);
+                    self.gfx.text(&format!("Thinking · {first}"), Font::UiSmall, Rect::new(r.x + 32.0, r.y, r.w - 32.0, r.h), if hot { t.text_muted } else { t.text_dim }, Align::Left);
+                }
             }
-            Item::Tool { title, kind, status, locations, diffs, output, .. } => {
+            Item::Tool { title, kind, status, locations, diffs, output, input, open, .. } => {
+                let expandable = !input.is_empty() || !output.is_empty();
+                let head = Rect::new(r.x, r.y, r.w, 26.0);
+                if expandable {
+                    self.hits.push((head, Target::AgentToggle(k)));
+                }
                 let (glyph, color) = match status.as_str() {
                     "completed" => ("✓", t.git_added),
                     "failed" => ("✗", t.danger),
@@ -1462,7 +1782,11 @@ impl App {
                 self.gfx.sketch_rect(tag, t.border_strong, 1.0, 110 + k as u32);
                 self.gfx.text(kind, Font::UiSmall, tag, t.text_muted, Align::Center);
                 let title = if title.is_empty() { "Tool call".to_string() } else { title.clone() };
-                self.gfx.text(&title, Font::Ui, Rect::new(tag.right() + 8.0, r.y, r.w - kw - 40.0, 26.0), t.text, Align::Left);
+                let hot = expandable && self.hovered(head);
+                self.gfx.text(&title, Font::Ui, Rect::new(tag.right() + 8.0, r.y, r.w - kw - 60.0, 26.0), if hot { t.accent } else { t.text }, Align::Left);
+                if expandable {
+                    self.gfx.icon(if *open { Icon::ChevronDown } else { Icon::ChevronRight }, Rect::new(r.right() - 16.0, r.y + 9.0, 8.0, 8.0), t.text_dim, 1.0);
+                }
                 let mut cx = r.x + 22.0;
                 let cy = r.y + 28.0;
                 for (j, (p, old, new)) in diffs.iter().enumerate() {
@@ -1500,10 +1824,28 @@ impl App {
                     new_links.push((cr, target));
                     cx += lw + 6.0;
                 }
-                if status == "failed" && !output.is_empty() {
-                    let oy = if locations.is_empty() && diffs.is_empty() { r.y + 28.0 } else { r.y + 54.0 };
+                let mut oy = if locations.is_empty() && diffs.is_empty() { r.y + 28.0 } else { r.y + 54.0 };
+                // A mono box of lines (tool input / output).
+                let boxed = |this: &mut App, text: &str, max: usize, ink: Color, oy: &mut f32| {
+                    let n = text.lines().take(max).count();
+                    let bx = Rect::new(r.x + 22.0, *oy, r.w - 22.0, n as f32 * lh + 8.0);
+                    this.gfx.fill(bx, t.hover);
+                    for (j, l) in text.lines().take(max).enumerate() {
+                        let l = l.replace('\t', "    ");
+                        this.gfx.text(&l, Font::Mono, Rect::new(bx.x + 10.0, bx.y + 4.0 + j as f32 * lh, bx.w - 20.0, lh), ink, Align::Left);
+                    }
+                    *oy += bx.h + 6.0;
+                };
+                if *open {
+                    if !input.is_empty() {
+                        boxed(self, input, 12, t.text_muted, &mut oy);
+                    }
+                    if !output.is_empty() {
+                        boxed(self, output, 30, if status == "failed" { t.danger } else { t.text_dim }, &mut oy);
+                    }
+                } else if status == "failed" && !output.is_empty() {
                     for (j, l) in output.lines().take(3).enumerate() {
-                        self.gfx.text(l, Font::Mono, Rect::new(r.x + 22.0, oy + j as f32 * self.gfx.line_h, r.w - 22.0, self.gfx.line_h), t.danger, Align::Left);
+                        self.gfx.text(l, Font::Mono, Rect::new(r.x + 22.0, oy + j as f32 * lh, r.w - 22.0, lh), t.danger, Align::Left);
                     }
                 }
             }
@@ -1562,6 +1904,26 @@ impl App {
         }
     }
 
+    /// The active document's selection: (path, first line, last line, text).
+    fn selection_ctx(&self) -> Option<(Option<PathBuf>, usize, usize, String)> {
+        let d = self.doc();
+        if d.welcome || d.results.is_some() {
+            return None;
+        }
+        let sel = d.editor.primary_sel();
+        if sel.is_empty() {
+            return None;
+        }
+        let r = sel.range();
+        let rope = &d.editor.buffer.rope;
+        let a = rope.char_to_line(r.start);
+        let mut b = rope.char_to_line(r.end);
+        if b > a && rope.line_to_char(b) == r.end {
+            b -= 1;
+        }
+        Some((d.path.clone(), a + 1, b + 1, d.editor.buffer.slice_string(r)))
+    }
+
     /// Footer chip text while the agent page is closed.
     pub(super) fn agent_chip(&self) -> Option<(String, Color)> {
         let page = self.agent.as_ref()?;
@@ -1595,6 +1957,58 @@ fn mentions(text: &str, cwd: &Path) -> Vec<(String, PathBuf)> {
         }
     }
     out
+}
+
+/// One line describing a tool's input: the command, path or query when
+/// there is one, else compact JSON.
+fn input_summary(v: &Value) -> String {
+    if let Some(o) = v.as_object() {
+        for key in ["command", "cmd", "file_path", "path", "pattern", "query", "url", "prompt"] {
+            if let Some(s) = o.get(key).and_then(|x| x.as_str()) {
+                return s.to_string();
+            }
+        }
+    }
+    let mut s = serde_json::to_string_pretty(v).unwrap_or_default();
+    if s.len() > 1500 {
+        let cut = s.char_indices().nth(1500).map(|(i, _)| i).unwrap_or(s.len());
+        s.truncate(cut);
+        s.push('…');
+    }
+    s
+}
+
+fn threads_path() -> PathBuf {
+    super::session::app_dir().join("agent-threads.txt")
+}
+
+/// The thread last used with `agent` in `cwd` (resume on next start).
+fn last_thread(agent: &str, cwd: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(threads_path()).ok()?;
+    let cwd = cwd.to_string_lossy();
+    text.lines().find_map(|l| {
+        let mut p = l.split('\t');
+        (p.next()? == agent && p.next()? == cwd).then(|| p.next().map(str::to_string)).flatten()
+    })
+}
+
+fn remember_thread(agent: &str, cwd: &Path, id: Option<&str>) {
+    let cwd = cwd.to_string_lossy().into_owned();
+    let old = std::fs::read_to_string(threads_path()).unwrap_or_default();
+    let mut lines: Vec<String> = old
+        .lines()
+        .filter(|l| {
+            let mut p = l.split('\t');
+            !(p.next() == Some(agent) && p.next() == Some(cwd.as_str()))
+        })
+        .map(str::to_string)
+        .collect();
+    if let Some(id) = id {
+        lines.push(format!("{agent}\t{cwd}\t{id}"));
+    }
+    let keep = lines.len().saturating_sub(50);
+    let _ = std::fs::create_dir_all(super::session::app_dir());
+    let _ = std::fs::write(threads_path(), lines[keep..].join("\n") + "\n");
 }
 
 fn short(n: u64) -> String {

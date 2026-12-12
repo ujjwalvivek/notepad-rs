@@ -41,6 +41,8 @@ struct Laid {
     table: Option<TableLaid>,
     /// Link ranges (UTF-16) that get a hand-drawn underline.
     links: Vec<(u32, u32, String)>,
+    /// Source of a code block (copy button).
+    code: Option<String>,
 }
 
 struct TableLaid {
@@ -433,7 +435,7 @@ impl Cache {
             if let Kind::Table(rows, header) = &kind {
                 let t = layout_table(gfx, theme, rows, *header, width);
                 let height: f32 = t.rows.iter().map(|r| r.0).sum();
-                blocks.push(Laid { kind: kind.clone(), layout: None, top: y, height, indent, image: None, table: Some(t), links: Vec::new() });
+                blocks.push(Laid { kind: kind.clone(), layout: None, top: y, height, indent, image: None, table: Some(t), links: Vec::new(), code: None });
                 y += height + margin_bottom;
                 continue;
             }
@@ -445,7 +447,7 @@ impl Cache {
                     let dw = w.min(width);
                     let dh = (h * dw / w).min(900.0);
                     let dw = w * dh / h;
-                    blocks.push(Laid { kind: kind.clone(), layout: None, top: y, height: dh, indent, image: Some((p, dw)), table: None, links: Vec::new() });
+                    blocks.push(Laid { kind: kind.clone(), layout: None, top: y, height: dh, indent, image: Some((p, dw)), table: None, links: Vec::new(), code: None });
                     y += dh + margin_bottom;
                     continue;
                 }
@@ -458,12 +460,12 @@ impl Cache {
                 unsafe {
                     let _ = layout.SetFontSize(13.5, range(0, n));
                 }
-                blocks.push(Laid { kind: Kind::Para, layout: Some(layout), top: y, height: 20.0, indent, image: None, table: None, links: vec![(0, n, src.clone())] });
+                blocks.push(Laid { kind: Kind::Para, layout: Some(layout), top: y, height: 20.0, indent, image: None, table: None, links: vec![(0, n, src.clone())], code: None });
                 y += 20.0 + margin_bottom;
                 continue;
             }
             if kind == Kind::Rule {
-                blocks.push(Laid { kind, layout: None, top: y, height: 1.0, indent, image: None, table: None, links: Vec::new() });
+                blocks.push(Laid { kind, layout: None, top: y, height: 1.0, indent, image: None, table: None, links: Vec::new(), code: None });
                 y += 1.0 + margin_bottom;
                 continue;
             }
@@ -538,7 +540,8 @@ impl Cache {
             }
             let pad = if kind == Kind::Code { 20.0 } else { 0.0 };
             let height = m.height + pad;
-            blocks.push(Laid { kind, layout: Some(layout), top: y, height, indent, image: None, table: None, links });
+            let code = (kind == Kind::Code).then(|| src.clone());
+            blocks.push(Laid { kind, layout: Some(layout), top: y, height, indent, image: None, table: None, links, code });
             y += height + margin_bottom;
         }
         Cache { key, blocks, total_h: y + 40.0 }
@@ -546,6 +549,11 @@ impl Cache {
 
     pub fn valid(&self, gfx: &Gfx, theme: &Theme, width: f32, doc: u64, version: u64) -> bool {
         self.key == (doc, version, width.to_bits(), theme.name as u8, gfx.generation())
+    }
+
+    /// Code blocks: (top, height, source), in content coordinates.
+    pub fn code_blocks(&self) -> Vec<(f32, f32, String)> {
+        self.blocks.iter().filter_map(|b| b.code.clone().map(|c| (b.top, b.height, c))).collect()
     }
 
     pub fn total_height(&self) -> f32 {
