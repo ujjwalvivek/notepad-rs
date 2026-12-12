@@ -113,6 +113,10 @@ pub struct Theme {
     pub scrollbar_thumb: Color,
     pub scrollbar_thumb_hover: Color,
     pub fold_marker: Color,
+    /// Git change markers / diff colors.
+    pub git_added: Color,
+    pub git_modified: Color,
+    pub git_deleted: Color,
     syntax: [Color; 18],
 }
 
@@ -154,6 +158,9 @@ impl Theme {
             scrollbar_thumb: rgba(0x525252, 0.55),
             scrollbar_thumb_hover: rgba(0x737373, 0.75),
             fold_marker: rgb(0x6A6A6A),
+            git_added: rgb(0x5DB46A),
+            git_modified: rgb(0xD7A64A),
+            git_deleted: rgb(0xE5534B),
             syntax: [
                 rgb(0xCACCCA), // Text
                 rgb(0x87B1F6), // Keyword
@@ -214,6 +221,9 @@ impl Theme {
             scrollbar_thumb: rgba(0x737373, 0.35),
             scrollbar_thumb_hover: rgba(0x525252, 0.55),
             fold_marker: rgb(0x8A8A8A),
+            git_added: rgb(0x2DA44E),
+            git_modified: rgb(0xBF8700),
+            git_deleted: rgb(0xCF222E),
             syntax: [
                 rgb(0x1F1F1F), // Text
                 rgb(0x0433FF), // Keyword
@@ -276,6 +286,9 @@ impl Theme {
             scrollbar_thumb: rgba(0x8A5A70, 0.50),
             scrollbar_thumb_hover: rgba(0xB07890, 0.75),
             fold_marker: rgb(0x8E6276),
+            git_added: rgb(0x9CC9A4),
+            git_modified: rgb(0xF5C27A),
+            git_deleted: rgb(0xFF7A8A),
             syntax: [
                 rgb(0xEBCFD9), // Text
                 rgb(0xF28DB2), // Keyword: hot rose

@@ -61,6 +61,7 @@ pub enum Command {
     SetTheme(ThemeName),
     ToggleSecrets,
     ToggleSticky,
+    SourceControl,
     GotoSymbol,
     ToggleFollow,
     FormatJson,
@@ -159,6 +160,7 @@ pub static COMMANDS: &[CommandInfo] = cmds! {
     SetTheme(ThemeName::Rose), "Theme: Rose", [];
     ToggleSecrets, "Mask Secrets", [];
     ToggleSticky, "Sticky Scroll", [];
+    SourceControl, "Source Control", ["ctrl+shift+g"];
     GotoSymbol, "Go to Symbol…", ["ctrl+shift+o"];
     ToggleFollow, "Follow File (Live Tail)", [];
     FormatJson, "Format JSON", [];

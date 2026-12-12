@@ -1,6 +1,7 @@
 //! Platform-independent text core: buffer, encodings, syntax, search.
 
 pub mod buffer;
+pub mod diff;
 pub mod encoding;
 pub mod indent;
 pub mod json;

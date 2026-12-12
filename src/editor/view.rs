@@ -971,6 +971,17 @@ impl Editor {
             let color = if active { theme.line_number_active } else { theme.line_number };
             let num_rect = Rect::new(rect.x + 10.0, r.y, num_right - rect.x - 10.0, line_h);
             gfx.text(&(r.line + 1).to_string(), Font::Mono, num_rect, color, Align::Right);
+            // Git change bar, flush against the text edge.
+            let mi = self.git_marks.partition_point(|m| m.0 < r.line);
+            for (_, mark) in self.git_marks[mi..].iter().take_while(|m| m.0 == r.line) {
+                let bx = rect.x + self.view.gutter_w - 3.0;
+                match mark {
+                    crate::text::diff::Mark::Added => gfx.fill(Rect::new(bx, r.y, 2.5, r.h), theme.git_added),
+                    crate::text::diff::Mark::Modified => gfx.fill(Rect::new(bx, r.y, 2.5, r.h), theme.git_modified),
+                    // A small wedge on the boundary where lines went.
+                    crate::text::diff::Mark::Deleted => gfx.fill(Rect::new(bx - 3.0, r.y - 1.5, 5.5, 3.0), theme.git_deleted),
+                }
+            }
             if self.bookmarks.binary_search(&r.line).is_ok() {
                 gfx.fill(Rect::new(rect.x + 3.0, r.y + 3.0, 3.0, line_h - 6.0), theme.accent);
             }

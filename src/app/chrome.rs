@@ -251,6 +251,10 @@ impl App {
         } else if ed.lang.id == "log" && doc.path.is_some() {
             items.push(("follow".to_string(), StatusItem::Follow));
         }
+        if let Some((_, branch)) = &doc.git_branch {
+            // Leading room for the branch icon drawn in the chip.
+            items.push((format!("     {branch}"), StatusItem::Branch));
+        }
         items.push((ed.lang.name.to_lowercase(), StatusItem::Language));
 
         // Each item is its own hand-drawn chip, like the header.
@@ -265,6 +269,9 @@ impl App {
             let live = target == StatusItem::Follow && self.docs[self.active].follow;
             let ink = if live { t.accent } else if hot || expanded { t.text_muted } else { t.text_dim };
             self.gfx.text(&label, Font::UiSmall, r, ink, Align::Center);
+            if target == StatusItem::Branch {
+                self.gfx.icon(Icon::Branch, Rect::new(r.x + 8.0, r.y + 5.0, 12.0, 12.0), ink, 1.0);
+            }
             self.hits.push((r, Target::Status(target)));
             x -= 6.0;
         }

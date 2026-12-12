@@ -104,6 +104,8 @@ pub struct Editor {
     pub revealed: std::collections::HashSet<u64>,
     /// Pin enclosing definitions at the top while scrolling (app setting).
     pub sticky_scroll: bool,
+    /// Git change markers (line, kind), sorted by line.
+    pub git_marks: Vec<(usize, crate::text::diff::Mark)>,
 }
 
 impl Editor {
@@ -135,6 +137,7 @@ impl Editor {
             mask_secrets: true,
             revealed: Default::default(),
             sticky_scroll: true,
+            git_marks: Vec::new(),
         }
     }
 

@@ -15,6 +15,8 @@ mod input;
 mod folder;
 mod markdown;
 mod motion;
+mod git;
+mod git_page;
 mod overlays;
 mod picker;
 mod welcome;
@@ -52,6 +54,14 @@ const TIMER_RAIL_DWELL: usize = 6;
 const TIMER_ANIM: usize = 7;
 const TIMER_JOB: usize = 8;
 const TIMER_FOLLOW: usize = 9;
+const TIMER_GIT: usize = 10;
+
+/// Results from background threads, drained on `Event::Wake`.
+pub enum Bg {
+    GitBase { doc: u64, base: Option<std::sync::Arc<Vec<u64>>> },
+    GitMarks { doc: u64, version: u64, marks: Vec<(usize, crate::text::diff::Mark)> },
+    Git(git::Reply),
+}
 
 /// Brand mark (raw premultiplied BGRA, 128 px): rail header + welcome page.
 pub(crate) static BRAND: &[u8] = include_bytes!("../../assets/brand/icon-128.bgra");
@@ -68,6 +78,8 @@ pub enum StatusItem {
     Zoom,
     /// Live tail on / off.
     Follow,
+    /// Git branch (opens source control).
+    Branch,
     /// Informational (lines, size, read-only): not clickable.
     Info,
 }
@@ -99,6 +111,23 @@ pub enum Target {
     PreviewClose,
     /// A link in the markdown preview (index into `preview_links`).
     PreviewLink(usize),
+    // Source control page.
+    GitPage,
+    GitRow(usize),
+    GitStage(usize),
+    GitStageAll(bool),
+    GitMessage,
+    GitCommit,
+    GitPull,
+    GitPush,
+    GitRefresh,
+    GitBranch,
+    GitBranchInput,
+    GitBranchItem(usize),
+    GitBranchCreate,
+    GitOpenFile,
+    GitClose,
+    GitDiff,
     // In-editor file picker.
     PickerPage,
     PickerRow(usize),
@@ -152,6 +181,8 @@ pub enum Focus {
     RailFilter,
     /// The in-editor file / folder picker.
     Picker,
+    /// The source control page.
+    Git,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -273,6 +304,12 @@ pub struct App {
     picker: Option<picker::Picker>,
     /// The other pane's sticky shelf span (x0, x1), if it shows one.
     other_shelf: Option<(f32, f32)>,
+    bg_tx: std::sync::mpsc::Sender<Bg>,
+    bg_rx: std::sync::mpsc::Receiver<Bg>,
+    waker: window::Waker,
+    git: Option<git_page::GitPage>,
+    /// When the last marker diff started (debounce while typing).
+    git_marks_at: std::time::Instant,
     title_cache: String,
     first_frame: bool,
     hwnd: HWND,
@@ -337,6 +374,7 @@ impl App {
         let first_run = !session::settings_path().exists();
         let settings = Settings::load();
         let theme = settings.theme.theme();
+        let (bg_tx, bg_rx) = std::sync::mpsc::channel();
         let gfx = Gfx::new(hwnd, dpi, settings.font_size).expect("Direct2D init");
         crate::prof("gfx ready");
         window::set_border_color(hwnd, settings.theme.border_hex(), settings.theme.is_dark());
@@ -390,6 +428,11 @@ impl App {
             preview_links: Vec::new(),
             picker: None,
             other_shelf: None,
+            bg_tx,
+            bg_rx,
+            waker: window::Waker::new(hwnd),
+            git: None,
+            git_marks_at: std::time::Instant::now(),
             title_cache: String::new(),
             first_frame: false,
             hwnd,
@@ -488,6 +531,74 @@ impl App {
                 self.set_status(format!("Can't open {}: {e}", path.display()));
                 false
             }
+        }
+    }
+
+    /// Drain background results (git, diffs) after `Event::Wake`.
+    fn drain_bg(&mut self, host: &mut Host) {
+        while let Ok(msg) = self.bg_rx.try_recv() {
+            match msg {
+                Bg::GitBase { doc, base } => {
+                    if let Some(d) = self.docs.iter_mut().find(|d| d.id == doc) {
+                        if base.is_none() {
+                            d.editor.git_marks.clear();
+                        }
+                        d.git_base = base;
+                        d.git_marks_version = u64::MAX;
+                        d.git_pending = false;
+                    }
+                }
+                Bg::GitMarks { doc, version, marks } => {
+                    if let Some(d) = self.docs.iter_mut().find(|d| d.id == doc) {
+                        d.git_pending = false;
+                        if d.editor.buffer.version() == version {
+                            d.editor.git_marks = marks;
+                            d.git_marks_version = version;
+                        }
+                    }
+                }
+                Bg::Git(reply) => self.git_reply(reply),
+            }
+        }
+        self.update_git(host);
+        host.invalidate();
+    }
+
+    /// Keep change markers of the visible documents current: fetch the
+    /// HEAD version once per file, re-diff after edits (debounced).
+    fn update_git(&mut self, host: &mut Host) {
+        let mut visible = vec![self.active];
+        if let Some(sp) = &self.split {
+            if let Some(oi) = self.docs.iter().position(|d| d.id == sp.other) {
+                visible.push(oi);
+            }
+        }
+        for i in visible {
+            let d = &mut self.docs[i];
+            let Some(path) = d.path.clone() else { continue };
+            if !d.git_requested {
+                d.git_requested = true;
+                d.git_branch = git::find_repo(&path).and_then(|r| git::branch_name(&r).map(|b| (r, b)));
+                if d.git_branch.is_some() {
+                    git::fetch_base(d.id, path, self.bg_tx.clone(), self.waker);
+                } else {
+                    d.git_base = None;
+                    d.editor.git_marks.clear();
+                }
+                continue;
+            }
+            let Some(base) = d.git_base.clone() else { continue };
+            let version = d.editor.buffer.version();
+            if version == d.git_marks_version || d.git_pending || d.editor.buffer.rope.len_bytes() > 8 * 1024 * 1024 {
+                continue;
+            }
+            if self.git_marks_at.elapsed() < std::time::Duration::from_millis(150) {
+                host.set_timer(TIMER_GIT, 160);
+                continue;
+            }
+            d.git_pending = true;
+            self.git_marks_at = std::time::Instant::now();
+            git::compute_marks(d.id, version, base, d.editor.buffer.rope.clone(), self.bg_tx.clone(), self.waker);
         }
     }
 
@@ -842,9 +953,13 @@ impl App {
         }
     }
 
-    fn check_external_changes(&mut self) {
+    pub(super) fn check_external_changes(&mut self) {
         if let Some(tree) = &mut self.folder {
             tree.refresh();
+        }
+        // Commits / branch switches made elsewhere: refresh git state.
+        for d in &mut self.docs {
+            d.git_requested = false;
         }
         let mut reloaded = Vec::new();
         let mut conflicts = Vec::new();
@@ -1557,6 +1672,7 @@ impl App {
                 self.settings.save();
             }
             GotoSymbol => self.open_bar("@"),
+            SourceControl => self.open_git(),
             ToggleSecrets => {
                 self.settings.mask_secrets = !self.settings.mask_secrets;
                 self.settings.save();
@@ -1770,6 +1886,7 @@ impl Handler for App {
     fn paint(&mut self, host: &mut Host) {
         self.fix_split();
         self.paint_frame(host);
+        self.update_git(host);
         if self.folder.as_ref().is_some_and(|f| f.indexing()) {
             host.set_timer(TIMER_JOB, 60);
         }
@@ -1886,6 +2003,11 @@ impl App {
                 }
                 self.rail_dwell = false;
             }
+            Event::Wake => self.drain_bg(host),
+            Event::Timer(TIMER_GIT) => {
+                host.kill_timer(TIMER_GIT);
+                self.update_git(host);
+            }
             Event::AltTap => {
                 self.alt_menu = !self.alt_menu;
                 if !self.alt_menu {
@@ -1963,6 +2085,10 @@ impl App {
             let area = self.content_rect();
             self.paint_picker(area);
         }
+        if self.git.is_some() {
+            let area = self.content_rect();
+            self.paint_git(area);
+        }
 
         // No bands: text flows to the edges and softly fades out under the
         // floating chips.
@@ -1970,7 +2096,7 @@ impl App {
         let bg = self.theme.editor_bg;
         let mut shelves: Vec<(f32, f32)> = self.other_shelf.into_iter().collect();
         let av = &self.docs[self.active].editor.view;
-        if !av.sticky.is_empty() && self.picker.is_none() && !self.docs[self.active].welcome {
+        if !av.sticky.is_empty() && self.picker.is_none() && self.git.is_none() && !self.docs[self.active].welcome {
             shelves.push((av.rect.x, av.rect.right()));
         }
         shelves.sort_by(|a, b| a.0.total_cmp(&b.0));

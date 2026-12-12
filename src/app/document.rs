@@ -22,6 +22,15 @@ pub struct Document {
     pub disk_len: u64,
     /// Live tail: keep appending what's written to the file.
     pub follow: bool,
+    /// Line hashes of this file at HEAD (change markers); None = no base.
+    pub git_base: Option<std::sync::Arc<Vec<u64>>>,
+    /// A base fetch was started (reset to refetch after commits etc).
+    pub git_requested: bool,
+    /// Buffer version the current markers belong to; a diff is running.
+    pub git_marks_version: u64,
+    pub git_pending: bool,
+    /// Repository root + branch, read from .git (footer chip).
+    pub git_branch: Option<(std::path::PathBuf, String)>,
     saved_meta: (Encoding, Eol),
     /// Recovery draft file name (stable per tab).
     pub draft: String,
@@ -52,6 +61,11 @@ impl Document {
             disk_mtime: None,
             disk_len: 0,
             follow: false,
+            git_base: None,
+            git_requested: false,
+            git_marks_version: u64::MAX,
+            git_pending: false,
+            git_branch: None,
             saved_meta: (Encoding::Utf8, Eol::platform()),
             draft: format!("draft-{}-{id}.txt", std::process::id()),
             draft_version: 0,
@@ -90,6 +104,11 @@ impl Document {
             disk_mtime: mtime(path),
             disk_len,
             follow: false,
+            git_base: None,
+            git_requested: false,
+            git_marks_version: u64::MAX,
+            git_pending: false,
+            git_branch: None,
             saved_meta: (encoding, eol),
             draft: format!("draft-{}-{id}.txt", std::process::id()),
             draft_version: 0,
@@ -208,6 +227,7 @@ impl Document {
         self.editor.hard_tabs = hard;
         self.editor.tab_size = size;
         self.editor.revealed = revealed;
+        self.git_marks_version = u64::MAX;
         self.editor.scroll = scroll;
         let line = line.min(self.editor.buffer.len_lines() - 1);
         let pos = self.editor.buffer.rope.line_to_char(line) + col.min(self.editor.buffer.line_len(line));

@@ -59,6 +59,12 @@ impl App {
                 return true;
             }
         }
+        if self.git.is_some() && self.focus == Focus::Git {
+            if self.git_key(host, k, mods) {
+                host.invalidate();
+                return true;
+            }
+        }
         // Focused text inputs get first pick.
         match self.focus {
             Focus::Bar => {
@@ -147,7 +153,7 @@ impl App {
                     return true;
                 }
             }
-            Focus::Editor | Focus::Picker => {}
+            Focus::Editor | Focus::Picker | Focus::Git => {}
         }
         if self.focus == Focus::Editor && k == VK_RETURN && self.docs[self.active].results.is_some() {
             self.open_result();
@@ -321,6 +327,7 @@ impl App {
                 self.refilter_bar();
             }
             Focus::Picker => self.picker_char(c),
+            Focus::Git => self.git_char(c),
             Focus::RailFilter => {
                 self.rail_filter.char(c);
                 self.rail_scroll = 0.0;
@@ -410,6 +417,20 @@ impl App {
             self.rail_open = false;
         }
         let Some(target) = target else { return };
+        if self.git.is_some()
+            && matches!(
+                target,
+                Target::GitPage | Target::GitRow(_) | Target::GitStage(_) | Target::GitStageAll(_) | Target::GitMessage | Target::GitCommit
+                    | Target::GitPull | Target::GitPush | Target::GitRefresh | Target::GitBranch | Target::GitBranchInput
+                    | Target::GitBranchItem(_) | Target::GitBranchCreate | Target::GitOpenFile | Target::GitClose | Target::GitDiff
+            )
+        {
+            if button == Button::Left {
+                self.focus = Focus::Git;
+                self.git_click(target, x, clicks, mods.shift);
+            }
+            return;
+        }
         if self.picker.is_some() {
             if matches!(
                 target,
@@ -574,6 +595,7 @@ impl App {
             (Target::Status(StatusItem::Zoom), Button::Left) => self.exec(host, Command::ZoomReset),
             (Target::Status(StatusItem::Info), _) => {}
             (Target::Status(StatusItem::Follow), Button::Left) => self.exec(host, Command::ToggleFollow),
+            (Target::Status(StatusItem::Branch), Button::Left) => self.open_git(),
             (Target::Status(item), Button::Left) => self.open_menu(MenuKind::Status(item), (x, y), true),
             _ => {}
         }
@@ -739,6 +761,7 @@ impl App {
         }
         match target {
             Some(Target::PickerRow(_) | Target::PickerPage) => self.picker_wheel(dy),
+            Some(t @ (Target::GitRow(_) | Target::GitStage(_) | Target::GitDiff | Target::GitPage)) => self.git_wheel(Some(t), dy),
             Some(Target::TreeRow(_)) => {
                 self.tree_scroll = (self.tree_scroll - dy * 3.0 * 26.0).max(0.0);
             }

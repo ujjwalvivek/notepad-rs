@@ -29,6 +29,24 @@ use crate::gfx::Rect;
 
 pub const COPYDATA_OPEN: usize = 0x4E50_5253; // 'NPRS'
 const WM_APP_REPAINT: u32 = WM_APP + 1;
+const WM_APP_WAKE: u32 = WM_APP + 2;
+
+/// Lets a background thread nudge the UI thread (`Event::Wake`): results
+/// from git, diffs and agents are drained from channels on wake.
+#[derive(Clone, Copy)]
+pub struct Waker(isize);
+
+impl Waker {
+    pub fn new(hwnd: HWND) -> Waker {
+        Waker(hwnd.0 as isize)
+    }
+
+    pub fn wake(&self) {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(self.0 as _)), WM_APP_WAKE, WPARAM(0), LPARAM(0));
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Mods {
@@ -72,6 +90,8 @@ pub enum Event {
     SessionEnding,
     /// Alt pressed and released alone (show the menu strip).
     AltTap,
+    /// A background thread has results (see [`Waker`]).
+    Wake,
 }
 
 /// What the app says is under a point, for non-client hit testing.
@@ -737,6 +757,10 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
         }
         WM_TIMER => {
             handle(hwnd, Event::Timer(wparam.0));
+            LRESULT(0)
+        }
+        WM_APP_WAKE => {
+            handle(hwnd, Event::Wake);
             LRESULT(0)
         }
         WM_ACTIVATE => {
