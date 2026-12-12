@@ -68,6 +68,39 @@ pub static POWERSHELL: LiteSpec = LiteSpec {
     results: false,
 };
 
+pub static RUBY: LiteSpec = LiteSpec {
+    comments: &["#"],
+    keywords: &[
+        "def", "end", "class", "module", "if", "elsif", "else", "unless", "while", "until", "for", "in", "do", "return",
+        "yield", "begin", "rescue", "ensure", "raise", "case", "when", "then", "self", "nil", "true", "false", "and", "or",
+        "not", "require", "require_relative", "include", "extend", "attr_reader", "attr_writer", "attr_accessor", "private",
+        "protected", "public", "super", "lambda", "proc", "next", "break", "redo", "retry", "alias", "defined?",
+    ],
+    case_insensitive: false,
+    ini: false,
+    log: false,
+    variables: false,
+    block: Some(("=begin", "=end")),
+    results: false,
+};
+
+pub static PHP: LiteSpec = LiteSpec {
+    comments: &["//", "#"],
+    keywords: &[
+        "function", "class", "interface", "trait", "enum", "extends", "implements", "namespace", "use", "public", "private",
+        "protected", "static", "final", "abstract", "const", "return", "if", "else", "elseif", "foreach", "for", "while", "do",
+        "switch", "case", "default", "break", "continue", "new", "try", "catch", "finally", "throw", "echo", "print", "as",
+        "null", "true", "false", "array", "fn", "match", "yield", "require", "require_once", "include", "include_once", "self",
+        "parent", "instanceof", "readonly", "global",
+    ],
+    case_insensitive: true,
+    ini: false,
+    log: false,
+    variables: true,
+    block: Some(("/*", "*/")),
+    results: false,
+};
+
 pub static RESULTS: LiteSpec = LiteSpec { comments: &[], keywords: &[], case_insensitive: false, ini: false, log: false, variables: false, block: None, results: true };
 
 pub static LOG: LiteSpec = LiteSpec { comments: &[], keywords: &[], case_insensitive: false, ini: false, log: true, variables: false, block: None, results: false };

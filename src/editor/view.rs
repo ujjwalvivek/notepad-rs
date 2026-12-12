@@ -28,6 +28,9 @@ const LONG_LINE: usize = 4_000;
 const SEGMENT_PAD: usize = 400;
 const SCROLLBAR_W: f32 = 12.0;
 const SCROLL_MARGIN_LINES: f32 = 3.0;
+/// Every masked secret occupies this many cells, whatever its length:
+/// the length of a secret is part of the secret.
+const MASK_CELLS: u32 = 8;
 
 struct LineLayout {
     text: String,
@@ -40,6 +43,9 @@ struct LineLayout {
     spans: Vec<(usize, usize, Token)>,
     /// Secret values in this segment (segment char ranges).
     secrets: Vec<Range<usize>>,
+    /// The secrets currently masked: (segment char range, UTF-16 start of
+    /// its fixed-width placeholder in the layout).
+    masks: Vec<(Range<usize>, u32)>,
     key: (u64, u32, u8),
 }
 
@@ -54,6 +60,13 @@ impl LineLayout {
     }
 
     fn u16_to_char(&self, u: u32) -> usize {
+        // Inside a placeholder: one past the secret's start, so a click on
+        // a mask puts the caret inside the secret (which reveals it).
+        for (r, ps) in &self.masks {
+            if u > *ps && u < ps + MASK_CELLS {
+                return self.seg_start + r.start + 1;
+            }
+        }
         let c = match &self.u16_map {
             Some(map) => match map.binary_search(&u) {
                 Ok(i) => i,
@@ -170,14 +183,63 @@ impl Editor {
         } else {
             self.buffer.line_text(line)
         };
-        let valid = self
-            .view
-            .cache
-            .get(&line)
-            .map(|c| c.key == key && c.seg_start == seg_start && c.text == text)
+        // Secrets are detected once per text; which of them are masked
+        // depends on the carets (inside = revealed) and the pinned set.
+        let cached = self.view.cache.get(&line).filter(|c| c.text == text);
+        let secrets = match cached {
+            Some(c) => c.secrets.clone(),
+            None => crate::text::secrets::find(&text),
+        };
+        let hidden: Vec<Range<usize>> = if self.mask_secrets && !secrets.is_empty() {
+            let base = self.buffer.rope.line_to_char(line) + seg_start;
+            let chars: Vec<char> = text.chars().collect();
+            secrets
+                .iter()
+                .filter(|r| {
+                    let (a, b) = (base + r.start, base + r.end);
+                    let touched = self.sels.iter().any(|s| if s.is_empty() { a < s.head && s.head < b } else { s.start() < b && s.end() > a });
+                    !touched && !self.revealed.contains(&secret_id(&chars[(*r).clone()].iter().collect::<String>()))
+                })
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let valid = cached
+            .map(|c| c.key == key && c.seg_start == seg_start && c.masks.iter().map(|m| &m.0).eq(hidden.iter()))
             .unwrap_or(false);
         if !valid {
-            let utf16: Vec<u16> = text.encode_utf16().collect();
+            // Display text: each masked secret becomes MASK_CELLS spaces;
+            // the char -> UTF-16 map routes the secret's columns to it.
+            let mut masks = Vec::new();
+            let (display, mask_map) = if hidden.is_empty() {
+                (std::borrow::Cow::Borrowed(text.as_str()), None)
+            } else {
+                let chars: Vec<char> = text.chars().collect();
+                let mut out = String::with_capacity(text.len());
+                let mut map = Vec::with_capacity(chars.len() + 1);
+                let (mut u, mut c, mut h) = (0u32, 0usize, 0usize);
+                while c < chars.len() {
+                    if h < hidden.len() && c == hidden[h].start {
+                        let r = hidden[h].clone();
+                        map.push(u);
+                        map.extend(std::iter::repeat_n(u + MASK_CELLS / 2, r.end - r.start - 1));
+                        out.extend(std::iter::repeat_n(' ', MASK_CELLS as usize));
+                        masks.push((r.clone(), u));
+                        u += MASK_CELLS;
+                        c = r.end;
+                        h += 1;
+                        continue;
+                    }
+                    map.push(u);
+                    out.push(chars[c]);
+                    u += chars[c].len_utf16() as u32;
+                    c += 1;
+                }
+                map.push(u);
+                (std::borrow::Cow::Owned(out), Some(map))
+            };
+            let utf16: Vec<u16> = display.encode_utf16().collect();
             let wrap = self.wrap && !segmented;
             let layout = gfx.layout(&utf16, Font::Mono, if wrap { wrap_w } else { 1_000_000.0 }, wrap);
             let mut count = 0u32;
@@ -185,7 +247,9 @@ impl Editor {
                 let _ = layout.GetLineMetrics(None::<&mut [DWRITE_LINE_METRICS]>, &mut count);
             }
             let seg_chars = text.chars().count();
-            let u16_map = if utf16.len() != seg_chars {
+            let u16_map = if mask_map.is_some() {
+                mask_map
+            } else if utf16.len() != seg_chars {
                 let mut map = Vec::with_capacity(seg_chars + 1);
                 let mut u = 0u32;
                 for c in text.chars() {
@@ -200,7 +264,7 @@ impl Editor {
             gfx.set_color(&layout, 0, utf16.len() as u32, theme.editor_fg);
             self.view.cache.insert(
                 line,
-                LineLayout { secrets: crate::text::secrets::find(&text), text, seg_start, layout, rows: count.max(1) as usize, u16_map, spans: Vec::new(), key, seg_chars },
+                LineLayout { secrets, masks, text, seg_start, layout, rows: count.max(1) as usize, u16_map, spans: Vec::new(), key, seg_chars },
             );
         }
         self.view.cache.get(&line).unwrap()
@@ -854,9 +918,7 @@ impl Editor {
             if opts.show_whitespace {
                 self.paint_whitespace(gfx, theme, r, origin_x);
             }
-            if self.mask_secrets {
-                self.paint_secret_masks(gfx, theme, r, origin_x, empty_caret_lines.contains(&r.line) && sels.len() == 1, &sels);
-            }
+            self.paint_secret_masks(gfx, theme, r, origin_x);
             if self.fold_at_line(r.line).is_some() {
                 let entry = self.view.cache.get(&r.line).unwrap();
                 let seg_x = entry.seg_start as f32 * gfx.adv;
@@ -923,40 +985,20 @@ impl Editor {
         entry.secrets.iter().map(|r| secret_id(&chars[r.clone()].iter().collect::<String>())).collect()
     }
 
-    /// Cover each masked secret on a row with a chip of square dots. A
-    /// secret stays readable while a caret or selection touches it (you
-    /// can edit it) or when pinned visible from the gutter eye.
-    fn paint_secret_masks(&mut self, gfx: &Gfx, theme: &Theme, r: &RowInfo, origin_x: f32, active_line: bool, sels: &[Selection]) {
+    /// Draw each masked secret's placeholder as a chip of square dots
+    /// (always MASK_CELLS wide: the length is hidden too).
+    fn paint_secret_masks(&mut self, gfx: &Gfx, theme: &Theme, r: &RowInfo, origin_x: f32) {
         let Some(entry) = self.view.cache.get(&r.line) else { return };
-        if entry.secrets.is_empty() {
-            return;
-        }
-        let line_start = self.buffer.rope.line_to_char(r.line);
         let seg_x = entry.seg_start as f32 * gfx.adv;
-        let chars: Vec<char> = entry.text.chars().collect();
-        for range in &entry.secrets {
-            let (a, b) = (line_start + entry.seg_start + range.start, line_start + entry.seg_start + range.end);
-            if sels.iter().any(|s| s.start() <= b && s.end() >= a) {
-                continue;
-            }
-            if self.revealed.contains(&secret_id(&chars[range.clone()].iter().collect::<String>())) {
-                continue;
-            }
-            let (ua, ub) = (entry.char_to_u16(entry.seg_start + range.start), entry.char_to_u16(entry.seg_start + range.end));
-            for m in hit_test_range(&entry.layout, ua, ub - ua) {
+        let d = (gfx.adv * 0.55).round().clamp(4.0, 7.0);
+        for (_, ps) in &entry.masks {
+            for m in hit_test_range(&entry.layout, *ps, MASK_CELLS) {
                 let cell = Rect::new(origin_x + seg_x + m.left, r.y + m.top, m.width, gfx.line_h);
-                // Opaque base so no glyph shows through, then the chip.
-                gfx.fill(cell, theme.editor_bg);
-                if active_line {
-                    gfx.fill(cell, theme.active_line);
-                }
-                let chip = Rect::new(cell.x, cell.y + 3.0, cell.w, cell.h - 6.0);
-                gfx.fill_round(chip, 3.0, theme.accent.alpha(0.10));
-                // One square dot per character, centred in its cell.
-                let n = (m.width / gfx.adv).round().max(1.0) as usize;
-                let d = (gfx.adv * 0.55).round().clamp(4.0, 7.0);
+                let chip = Rect::new(cell.x + 1.0, cell.y + 3.0, cell.w - 2.0, cell.h - 6.0);
+                gfx.fill_round(chip, 3.0, theme.accent.alpha(0.12));
+                let cells = (m.width / gfx.adv).round().max(1.0) as usize;
                 let cy = (chip.y + (chip.h - d) / 2.0).round();
-                for k in 0..n {
+                for k in 0..cells {
                     let cx = (cell.x + (k as f32 + 0.5) * gfx.adv - d / 2.0).round();
                     gfx.fill(Rect::new(cx, cy, d, d), theme.accent.alpha(0.70));
                 }
@@ -1027,7 +1069,7 @@ impl Editor {
         let entry = self.view.cache.get(&r.line).unwrap();
         let seg_x = entry.seg_start as f32 * gfx.adv;
         for (i, c) in entry.text.chars().enumerate() {
-            if c != ' ' && c != '\t' {
+            if c != ' ' && c != '\t' || entry.masks.iter().any(|(m, _)| m.contains(&i)) {
                 continue;
             }
             let u = entry.char_to_u16(entry.seg_start + i);
