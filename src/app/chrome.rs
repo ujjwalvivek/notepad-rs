@@ -255,10 +255,9 @@ impl App {
         if let Some((label, _)) = &agent_chip {
             items.insert(0, (label.clone(), StatusItem::Agent));
         }
+        // Terminal: icon chip, always there (leading room for the icon).
         let term_chip = self.term_chip();
-        if let Some((label, _)) = &term_chip {
-            items.insert(0, (label.clone(), StatusItem::Terminal));
-        }
+        items.insert(0, (if term_chip.0.is_empty() { "   ".to_string() } else { format!("     {}", term_chip.0) }, StatusItem::Terminal));
         if let Some((_, branch)) = &doc.git_branch {
             // Leading room for the branch icon drawn in the chip.
             items.push((format!("     {branch}"), StatusItem::Branch));
@@ -280,7 +279,7 @@ impl App {
             } else if target == StatusItem::Agent {
                 agent_chip.as_ref().map(|c| c.1).unwrap_or(t.text_dim)
             } else if target == StatusItem::Terminal {
-                term_chip.as_ref().map(|c| c.1).unwrap_or(t.text_dim)
+                if hot { t.text_muted } else { term_chip.1 }
             } else if hot || expanded {
                 t.text_muted
             } else {
@@ -289,6 +288,10 @@ impl App {
             self.gfx.text(&label, Font::UiSmall, r, ink, Align::Center);
             if target == StatusItem::Branch {
                 self.gfx.icon(Icon::Branch, Rect::new(r.x + 8.0, r.y + 5.0, 12.0, 12.0), ink, 1.0);
+            }
+            if target == StatusItem::Terminal {
+                let x = if term_chip.0.is_empty() { r.x + (r.w - 12.0) / 2.0 } else { r.x + 8.0 };
+                self.gfx.icon(Icon::Terminal, Rect::new(x, r.y + 5.0, 12.0, 12.0), ink, 1.0);
             }
             self.hits.push((r, Target::Status(target)));
             x -= 6.0;

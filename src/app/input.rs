@@ -645,7 +645,7 @@ impl App {
             (Target::Status(StatusItem::Follow), Button::Left) => self.exec(host, Command::ToggleFollow),
             (Target::Status(StatusItem::Branch), Button::Left) => self.open_git(),
             (Target::Status(StatusItem::Agent), Button::Left) => self.open_agent(),
-            (Target::Status(StatusItem::Terminal), Button::Left) => self.open_terminal(None),
+            (Target::Status(StatusItem::Terminal), Button::Left) => self.toggle_terminal(),
             (Target::Status(item), Button::Left) => self.open_menu(MenuKind::Status(item), (x, y), true),
             _ => {}
         }

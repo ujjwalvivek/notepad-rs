@@ -18,8 +18,9 @@ pub struct Session {
     pub screen: Screen,
     parser: vte::Parser,
     pty: Option<Pty>,
-    /// Command line it was started with, for restarts.
+    /// Command line and extra environment it was started with (restarts).
     pub cmdline: String,
+    env: Vec<(String, String)>,
     /// Short shell name ("pwsh", "cmd").
     pub shell: String,
     pub cwd: PathBuf,
@@ -33,14 +34,15 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn start(id: u64, cmdline: &str, cwd: &Path, cols: usize, rows: usize, sink: Sink) -> Session {
+    pub fn start(id: u64, launch: Launch, cwd: &Path, cols: usize, rows: usize, sink: Sink) -> Session {
         let mut s = Session {
             id,
             screen: Screen::new(cols, rows),
             parser: vte::Parser::new(),
             pty: None,
-            cmdline: cmdline.to_string(),
-            shell: shell_name(cmdline),
+            shell: shell_name(&launch.cmdline),
+            cmdline: launch.cmdline,
+            env: launch.env,
             cwd: cwd.to_path_buf(),
             exited: None,
             error: None,
@@ -53,7 +55,7 @@ impl Session {
     }
 
     fn spawn(&mut self, sink: Sink) {
-        match Pty::spawn(&self.cmdline, &self.cwd, self.screen.cols as u16, self.screen.rows as u16, sink) {
+        match Pty::spawn(&self.cmdline, &self.cwd, &self.env, self.screen.cols as u16, self.screen.rows as u16, sink) {
             Ok(p) => {
                 self.pty = Some(p);
                 self.exited = None;
@@ -177,6 +179,53 @@ impl Session {
     }
 }
 
+/// How to start a shell: its command line and extra environment.
+pub struct Launch {
+    pub cmdline: String,
+    pub env: Vec<(String, String)>,
+}
+
+const PROMPT_PS1: &str = include_str!("prompt.ps1");
+
+/// The shell's launch: with `own_prompt` off, PowerShell gets our prompt
+/// (after the profile) and cmd a matching `PROMPT`; `accent` tints the arrow.
+pub fn launch(cmdline: &str, our_prompt: bool, accent: (u8, u8, u8)) -> Launch {
+    let (r, g, b) = accent;
+    let mut env = vec![
+        ("COLORTERM".to_string(), "truecolor".to_string()),
+        ("TERM_PROGRAM".to_string(), "notepad-rs".to_string()),
+        ("NOTEPAD_ACCENT".to_string(), format!("{r};{g};{b}")),
+    ];
+    let mut cmdline = cmdline.to_string();
+    if our_prompt {
+        let name = shell_name(&cmdline);
+        let lower = cmdline.to_lowercase();
+        let scripted = [" -c ", " -command", " -file", " -encodedcommand", " -noexit"].iter().any(|f| lower.contains(f)) || lower.ends_with(" -c");
+        if (name == "pwsh" || name == "powershell") && !scripted {
+            let utf16: Vec<u8> = PROMPT_PS1.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+            cmdline.push_str(" -NoExit -EncodedCommand ");
+            cmdline.push_str(&base64(&utf16));
+        } else if name == "cmd" {
+            let prompt = format!("$E]133;D$E\\$E]133;A$E\\$E[90m$P$E[0m $E[38;2;{r};{g};{b}m›$E[0m $E]133;B$E\\");
+            env.push(("PROMPT".to_string(), prompt));
+        }
+    }
+    Launch { cmdline, env }
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
 /// The shell to run: `terminal_shell` from settings, else PowerShell 7,
 /// else Windows PowerShell, else cmd.
 pub fn default_shell(setting: &str) -> String {
@@ -292,6 +341,19 @@ mod tests {
         assert_eq!(key_bytes(0x08, false, false, false, false).unwrap(), [0x7f]);
         assert!(key_bytes(0x41, false, false, false, false).is_none());
         assert!(key_bytes(0x51, true, false, true, false).is_none());
+    }
+
+    #[test]
+    fn base64_and_launch() {
+        assert_eq!(base64(b"Man"), "TWFu");
+        assert_eq!(base64(b"Ma"), "TWE=");
+        assert_eq!(base64(b"M"), "TQ==");
+        let l = launch("pwsh.exe -NoLogo", true, (1, 2, 3));
+        assert!(l.cmdline.starts_with("pwsh.exe -NoLogo -NoExit -EncodedCommand "));
+        assert!(l.env.iter().any(|(k, v)| k == "NOTEPAD_ACCENT" && v == "1;2;3"));
+        assert_eq!(launch("pwsh.exe -NoLogo", false, (1, 2, 3)).cmdline, "pwsh.exe -NoLogo");
+        assert_eq!(launch("pwsh -Command foo", true, (0, 0, 0)).cmdline, "pwsh -Command foo");
+        assert!(launch("cmd.exe", true, (0, 0, 0)).env.iter().any(|(k, _)| k == "PROMPT"));
     }
 
     #[test]

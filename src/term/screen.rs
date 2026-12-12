@@ -46,16 +46,25 @@ impl Cell {
     }
 }
 
+/// A prompt line (shell integration, OSC 133): how its command ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Mark {
+    /// None until the command finishes (or when the line was empty).
+    pub exit: Option<i32>,
+    pub ms: Option<u32>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Line {
     pub cells: Vec<Cell>,
     /// Continues on the next line (soft wrap): joined when copying.
     pub wrapped: bool,
+    pub mark: Option<Mark>,
 }
 
 impl Line {
     fn new(cols: usize, a: Attr) -> Line {
-        Line { cells: vec![Cell::blank(a); cols], wrapped: false }
+        Line { cells: vec![Cell::blank(a); cols], wrapped: false, mark: None }
     }
 
     #[cfg(test)]
@@ -110,6 +119,8 @@ pub struct Screen {
     pub title: String,
     pub cwd: Option<PathBuf>,
     pub bell: bool,
+    /// Stable id of the latest prompt line (its command's result lands there).
+    last_prompt: Option<u64>,
     /// Bytes to send back (device status reports).
     pub replies: Vec<u8>,
     /// Bumped on every change (repaint, follow-output).
@@ -146,6 +157,7 @@ impl Screen {
             title: String::new(),
             cwd: None,
             bell: false,
+            last_prompt: None,
             replies: Vec::new(),
             version: 0,
         }
@@ -157,6 +169,14 @@ impl Screen {
 
     pub fn line(&self, y: usize) -> &Line {
         &self.lines[y]
+    }
+
+    fn any_line_mut(&mut self, i: usize) -> Option<&mut Line> {
+        if i < self.scrollback.len() {
+            self.scrollback.get_mut(i)
+        } else {
+            self.lines.get_mut(i - self.scrollback.len())
+        }
     }
 
     /// Line `i` of scrollback followed by the screen.
@@ -643,6 +663,7 @@ impl Perform for Screen {
                     2 => {
                         for r in 0..rows {
                             self.erase(r, 0, cols);
+                            self.lines[r].mark = None;
                         }
                     }
                     3 => self.clear_scrollback(),
@@ -788,6 +809,30 @@ impl Perform for Screen {
                     }
                 }
             }
+            // Shell integration: A = prompt starts here; D;exit;ms = the
+            // command typed at the last prompt finished.
+            "133" => match s(1).as_str() {
+                "A" if self.main.is_none() => {
+                    let y = self.y;
+                    self.lines[y].mark = Some(Mark::default());
+                    self.last_prompt = Some(self.dropped + (self.scrollback.len() + y) as u64);
+                }
+                "D" => {
+                    let exit = s(2).parse::<i32>().ok();
+                    let ms = s(3).parse::<u32>().ok();
+                    if let Some(id) = self.last_prompt.take() {
+                        if let Some(i) = id.checked_sub(self.dropped) {
+                            if let Some(line) = self.any_line_mut(i as usize) {
+                                if let Some(m) = &mut line.mark {
+                                    m.exit = exit;
+                                    m.ms = ms;
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            },
             "9" if s(1) == "9" => {
                 let p = s(2);
                 let p = p.trim_matches('"');
@@ -981,6 +1026,15 @@ mod tests {
         assert_eq!(s.title, "pwsh");
         feed(&mut s, "\x1b]7;file://host/C:/My%20Dir\x07");
         assert_eq!(s.cwd.as_deref(), Some(std::path::Path::new("C:\\My Dir")));
+    }
+
+    #[test]
+    fn prompt_marks_get_their_result() {
+        let mut s = Screen::new(20, 4);
+        feed(&mut s, "\x1b]133;A\x07> ls\r\nout\r\n\x1b]133;D;2;1500\x07\x1b]133;A\x07> ");
+        assert_eq!(s.line(0).mark, Some(Mark { exit: Some(2), ms: Some(1500) }));
+        assert_eq!(s.line(1).mark, None);
+        assert_eq!(s.line(2).mark, Some(Mark::default()));
     }
 
     #[test]

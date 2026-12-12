@@ -98,7 +98,14 @@ when the page is closed, and frames from TUIs are drawn as crisp strokes.
   styles, alternate screen (MS Edit, vim, less), 10K lines of scrollback,
   selection and copy / paste, Nerd Font prompt icons when one is
   installed, and colors kept readable on every theme. Several sessions run
-  side by side and keep running while the page is closed.
+  side by side and keep running while the page is closed; the terminal
+  chip in the footer toggles the page.
+- **Its own prompt:** PowerShell and cmd get one quiet line (folder,
+  branch, an accent arrow) after your profile loads. Shell-integration
+  marks let the terminal draw the rest: a status square per command, a
+  tinted row where each command starts, and its time and exit code as a
+  chip. `terminal_prompt = own` keeps your profile's prompt (oh-my-posh
+  and the like); Windows Terminal is untouched either way.
 - **Logs:** `follow` in the footer (or *Follow File*) tails a growing file
   like `tail -f`; errors and warnings are colored.
 - **Small comforts:** *Format / Minify JSON*; `F5` inserts the time and
@@ -121,7 +128,7 @@ when the page is closed, and frames from TUIs are drawn as crisp strokes.
 
 Settings live in `settings.ini` (`Ctrl+,` opens it in a tab; saving applies
 it): font size, theme (`dark`, `light`, `rose`), wrap, whitespace, session
-restore, rail, secret masking, sticky scroll, terminal shell.
+restore, rail, secret masking, sticky scroll, terminal shell and prompt.
 
 ### Replace Windows Notepad everywhere
 

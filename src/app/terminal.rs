@@ -97,13 +97,12 @@ impl App {
         let id = self.term.next_id;
         self.term.next_id += 1;
         let cmd = term::default_shell(&self.settings.terminal_shell);
+        let a = self.theme.accent.0;
+        let launch = term::launch(&cmd, self.settings.terminal_prompt, ((a >> 24) as u8, (a >> 16) as u8, (a >> 8) as u8));
         // Size from the last layout; the first paint corrects it.
         let (cols, rows) = self.term_grid_size(self.content_rect());
-        // Tools pick richer output when they know colors are real.
-        std::env::set_var("COLORTERM", "truecolor");
-        std::env::set_var("TERM_PROGRAM", "notepad-rs");
         let sink = self.term_sink(id);
-        let s = Shell::start(id, &cmd, &cwd, cols, rows, sink);
+        let s = Shell::start(id, launch, &cwd, cols, rows, sink);
         self.term.sessions.push(s);
         self.term.active = self.term.sessions.len() - 1;
     }
@@ -414,15 +413,17 @@ impl App {
         true
     }
 
-    /// Footer chip while the page is closed.
-    pub(super) fn term_chip(&self) -> Option<(String, Color)> {
-        if self.term_open || self.term.sessions.is_empty() {
-            return None;
-        }
+    /// Footer chip: always there (icon drawn by the footer), naming the
+    /// session(s); accent while open or with unseen output.
+    pub(super) fn term_chip(&self) -> (String, Color) {
         let n = self.term.sessions.len();
         let unseen = self.term.sessions.iter().any(|s| s.unseen);
-        let label = if n == 1 { format!("▪ {}", session_label(&self.term.sessions[0])) } else { format!("▪ {n} terminals") };
-        Some((label, if unseen { self.theme.accent } else { self.theme.text_dim }))
+        let label = match n {
+            0 => String::new(),
+            1 => session_label(&self.term.sessions[0]),
+            n => format!("{n} terminals"),
+        };
+        (label, if self.term_open || unseen { self.theme.accent } else { self.theme.text_dim })
     }
 
     // ------------------------------------------------------------ paint
@@ -537,6 +538,11 @@ impl App {
             let id = s.line_id(idx);
             let ry = grid.y + r as f32 * lh;
             let cells = &line.cells[..line.cells.len().min(cols)];
+            // Prompt rows: a soft tint (like the editor's current line)
+            // marks where each command starts; no rules.
+            if line.mark.is_some() {
+                gfx.fill(Rect::new(grid.x - 2.0, ry, grid.w + 4.0, lh), t.active_line);
+            }
             // Backgrounds, in runs.
             let mut c0 = 0;
             while c0 < cells.len() {
@@ -620,6 +626,36 @@ impl App {
                 run.push(cell.c);
             }
             flush(&mut run, run_start, run_style);
+
+            // Shell integration: each prompt line opens a block. A square in
+            // the margin (ok / failed / running) and the command's time and
+            // exit code in a chip at the right; the row itself is tinted.
+            if let Some(m) = line.mark {
+                let sq = match m.exit {
+                    Some(0) => t.git_added,
+                    Some(_) => t.danger,
+                    None => t.text_dim.alpha(0.7),
+                };
+                gfx.fill(Rect::new(body.x + 5.0, ry + (lh - 6.0) / 2.0, 6.0, 6.0), sq);
+                let mut parts: Vec<String> = Vec::new();
+                if let Some(ms) = m.ms.filter(|ms| *ms >= 250) {
+                    parts.push(fmt_ms(ms));
+                }
+                if let Some(code) = m.exit.filter(|c| *c != 0) {
+                    parts.push(format!("exit {code}"));
+                }
+                if !parts.is_empty() {
+                    let label = parts.join("  ·  ");
+                    let w = gfx.measure(&label, Font::UiSmall) + 16.0;
+                    let used = cells.iter().rposition(|c| c.c != ' ' && c.c != '\0').map(|c| c + 1).unwrap_or(0) as f32 * adv;
+                    let cr = Rect::new(grid.right() - w, ry + 1.0, w, lh - 2.0);
+                    if grid.x + used + 12.0 < cr.x {
+                        let failed = m.exit.map(|c| c != 0).unwrap_or(false);
+                        gfx.sketch_rect(cr, if failed { t.danger.alpha(0.6) } else { t.border_strong }, 1.0, (id % 89) as u32);
+                        gfx.text(&label, Font::UiSmall, cr, if failed { t.danger } else { t.text_dim }, Align::Center);
+                    }
+                }
+            }
         }
         // Cursor: an accent block / bar / underline; hollow when unfocused.
         if s.scroll == 0 && s.screen.cursor_visible && s.exited.is_none() {
@@ -679,6 +715,16 @@ impl App {
             gfx.text(&label, Font::UiSmall, Rect::new(r.x + 20.0, r.y, r.w - 26.0, r.h), t.text_muted, Align::Left);
         }
         self.hits.extend(hits);
+    }
+}
+
+fn fmt_ms(ms: u32) -> String {
+    if ms < 1000 {
+        format!("{ms} ms")
+    } else if ms < 60_000 {
+        format!("{:.1} s", ms as f32 / 1000.0)
+    } else {
+        format!("{}m {:02}s", ms / 60_000, (ms / 1000) % 60)
     }
 }
 

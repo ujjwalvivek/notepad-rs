@@ -45,7 +45,9 @@ pub struct Pty {
 
 impl Pty {
     /// Start `cmdline` in `cwd` on a `cols`×`rows` pseudoconsole.
-    pub fn spawn(cmdline: &str, cwd: &Path, cols: u16, rows: u16, sink: Sink) -> Result<Pty, String> {
+    /// `env`: variables to set (or override) for the shell only.
+    pub fn spawn(cmdline: &str, cwd: &Path, env: &[(String, String)], cols: u16, rows: u16, sink: Sink) -> Result<Pty, String> {
+        let block = env_block(env);
         unsafe {
             let (mut in_r, mut in_w, mut out_r, mut out_w) = (HANDLE::default(), HANDLE::default(), HANDLE::default(), HANDLE::default());
             CreatePipe(&mut in_r, &mut in_w, None, 0).map_err(|e| e.message())?;
@@ -94,7 +96,7 @@ impl Pty {
                         None,
                         false,
                         EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
-                        None,
+                        Some(block.as_ptr() as *const c_void),
                         &dir,
                         &si.StartupInfo,
                         &mut pi,
@@ -170,6 +172,24 @@ impl Pty {
             let _ = ResizePseudoConsole(self.hpc, COORD { X: cols.max(2) as i16, Y: rows.max(2) as i16 });
         }
     }
+}
+
+/// This process's environment with `extra` applied, as a sorted UTF-16
+/// block (`K=V\0 ... \0\0`).
+fn env_block(extra: &[(String, String)]) -> Vec<u16> {
+    let mut vars: Vec<(String, String)> = std::env::vars_os()
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .filter(|(k, _)| !extra.iter().any(|(e, _)| e.eq_ignore_ascii_case(k)))
+        .collect();
+    vars.extend(extra.iter().filter(|(_, v)| !v.is_empty()).cloned());
+    vars.sort_by(|a, b| a.0.to_uppercase().cmp(&b.0.to_uppercase()));
+    let mut out: Vec<u16> = Vec::new();
+    for (k, v) in vars {
+        out.extend(format!("{k}={v}").encode_utf16());
+        out.push(0);
+    }
+    out.push(0);
+    out
 }
 
 impl Drop for Pty {

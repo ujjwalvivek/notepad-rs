@@ -171,3 +171,14 @@ prompts themed for dark backgrounds stay readable on Light.
 Input: special keys are encoded here (cursor / keypad modes, modifiers,
 Ctrl+letter, Alt as ESC prefix); characters arrive through WM_CHAR, so IME
 and AltGr work. Alt pressed alone goes to the terminal (no menu overlay).
+
+Prompt: for PowerShell the shell starts with `-NoExit -EncodedCommand`
+(no script file, so no execution-policy prompt): it runs after the
+profile, resets prompt-engine key handlers, and defines a one-line prompt
+that emits OSC 133 (A prompt, B input, D;exit;ms result) plus OSC 9;9
+(folder) and OSC 0 (title). cmd gets the same marks through `PROMPT`.
+The screen pins each A on its line (`Line::mark`, which travels into
+scrollback) and writes the D result back onto the previous prompt's line;
+the page draws marks as a margin square, a tinted row and a chip. The
+arrow's accent arrives as `NOTEPAD_ACCENT`, set in the shell's own
+environment block (the app's environment is never modified).
