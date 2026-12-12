@@ -92,6 +92,10 @@ pub struct Editor {
     /// Folded regions: (header line, last hidden line), sorted, disjoint.
     pub folds: Vec<(usize, usize)>,
     pub bookmarks: Vec<usize>,
+    /// Expand selection: the selections it grew from, and what it grew to
+    /// (shrinking only walks back while the selection is still that).
+    expand_stack: Vec<Vec<Selection>>,
+    expand_last: Vec<(usize, usize)>,
     pub scroll: Scroll,
     pub search: SearchState,
     /// Longest line seen (chars), for the horizontal scroll extent.
@@ -130,6 +134,8 @@ impl Editor {
             hard_tabs,
             folds: Vec::new(),
             bookmarks: Vec::new(),
+            expand_stack: Vec::new(),
+            expand_last: Vec::new(),
             scroll: Scroll::default(),
             search: SearchState::default(),
             max_line_chars,
@@ -816,6 +822,66 @@ impl Editor {
         p
     }
 
+    /// Grow each selection to the next enclosing syntax node: word ->
+    /// expression -> bracket contents -> brackets -> statement -> block...
+    /// Without a grammar: word -> line -> everything.
+    pub fn expand_selection(&mut self) {
+        let cur: Vec<(usize, usize)> = self.sels.iter().map(|s| (s.start(), s.end())).collect();
+        if cur != self.expand_last {
+            self.expand_stack.clear();
+        }
+        let before = self.sels.clone();
+        let rope = self.buffer.rope.clone();
+        let len = rope.len_chars();
+        let tree = self.syntax().and_then(|s| s.tree(&rope).cloned());
+        let mut out = Vec::with_capacity(before.len());
+        for s in &before {
+            let (a, b) = (s.start(), s.end());
+            let grown = match &tree {
+                Some(tree) => grow_by_syntax(&rope, tree, a, b),
+                None => None,
+            }
+            .or_else(|| {
+                // Plain text: word, then the line, then all.
+                let w = self.word_at(a);
+                if a == b && w.start < w.end {
+                    return Some((w.start, w.end));
+                }
+                let first = rope.char_to_line(a);
+                let last = rope.char_to_line(b.max(a + 1).min(len.max(1)) - 1).max(first);
+                let lr = self.lines_range(first, last);
+                let line_end = if lr.end > lr.start && rope.char(lr.end - 1) == '\n' { lr.end - 1 } else { lr.end };
+                if (lr.start, line_end) != (a, b) && lr.start <= a && line_end >= b {
+                    return Some((lr.start, line_end));
+                }
+                Some((0, len))
+            })
+            .unwrap_or((a, b));
+            out.push(if s.head < s.anchor { Selection::new(grown.1, grown.0) } else { Selection::new(grown.0, grown.1) });
+        }
+        if out.iter().zip(&before).all(|(n, o)| n.start() == o.start() && n.end() == o.end()) {
+            return;
+        }
+        self.expand_stack.push(before);
+        let p = self.primary;
+        self.set_sels(out, p);
+        self.expand_last = self.sels.iter().map(|s| (s.start(), s.end())).collect();
+    }
+
+    /// Step back to what Expand Selection grew from.
+    pub fn shrink_selection(&mut self) {
+        let cur: Vec<(usize, usize)> = self.sels.iter().map(|s| (s.start(), s.end())).collect();
+        if cur != self.expand_last {
+            self.expand_stack.clear();
+            return;
+        }
+        if let Some(prev) = self.expand_stack.pop() {
+            let p = self.primary;
+            self.set_sels(prev, p);
+            self.expand_last = if self.expand_stack.is_empty() { Vec::new() } else { self.sels.iter().map(|s| (s.start(), s.end())).collect() };
+        }
+    }
+
     pub fn word_at(&self, pos: usize) -> Range<usize> {
         let rope = &self.buffer.rope;
         let len = rope.len_chars();
@@ -1254,6 +1320,40 @@ fn detect_indent(buffer: &Buffer) -> (bool, usize) {
     (tabs > spaces, width)
 }
 
+/// The smallest syntax node (or the inside of its brackets) that strictly
+/// contains chars `a..b`, as chars.
+fn grow_by_syntax(rope: &ropey::Rope, tree: &tree_sitter::Tree, a: usize, b: usize) -> Option<(usize, usize)> {
+    let (ba, bb) = (rope.char_to_byte(a), rope.char_to_byte(b));
+    let mut node = tree.root_node().descendant_for_byte_range(ba, bb)?;
+    loop {
+        let (ns, ne) = (node.start_byte(), node.end_byte());
+        let contains = ns <= ba && ne >= bb;
+        let strictly = contains && (ns < ba || ne > bb);
+        if strictly {
+            let (cs, ce) = (rope.byte_to_char(ns), rope.byte_to_char(ne));
+            // Brackets: their contents (trimmed) come first.
+            if ce >= cs + 2 {
+                let (open, close) = (rope.char(cs), rope.char(ce - 1));
+                if matches!((open, close), ('(', ')') | ('[', ']') | ('{', '}') | ('<', '>')) {
+                    let mut is = cs + 1;
+                    let mut ie = ce - 1;
+                    while is < ie && rope.char(is).is_whitespace() {
+                        is += 1;
+                    }
+                    while ie > is && rope.char(ie - 1).is_whitespace() {
+                        ie -= 1;
+                    }
+                    if is <= a && ie >= b && (is, ie) != (a, b) && ie > is {
+                        return Some((is, ie));
+                    }
+                }
+            }
+            return Some((cs, ce));
+        }
+        node = node.parent()?;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1302,6 +1402,40 @@ mod tests {
         e.duplicate_lines();
         assert_eq!(e.buffer.rope.to_string(), "two\ntwo\none\nthree");
         assert_eq!(e.caret_line_col(), (1, 1));
+    }
+
+    #[test]
+    fn expand_and_shrink_selection() {
+        let mut e = Editor::new("fn f() {\n    let x = g(a, b);\n}\n", syntax::by_id("rust").unwrap());
+        let text = e.buffer.rope.to_string();
+        let at = text.find("a, b").unwrap();
+        e.set_caret(at);
+        let sel = |e: &Editor| {
+            let s = e.primary_sel();
+            e.buffer.rope.slice(s.start()..s.end()).to_string()
+        };
+        e.expand_selection();
+        assert_eq!(sel(&e), "a");
+        e.expand_selection();
+        assert_eq!(sel(&e), "a, b");
+        e.expand_selection();
+        assert_eq!(sel(&e), "(a, b)");
+        e.expand_selection();
+        assert_eq!(sel(&e), "g(a, b)");
+        e.shrink_selection();
+        assert_eq!(sel(&e), "(a, b)");
+        e.shrink_selection();
+        e.shrink_selection();
+        assert_eq!(sel(&e), "a");
+        // Plain text: word, line, all.
+        let mut p = ed("one two\nthree");
+        p.set_caret(5);
+        p.expand_selection();
+        assert_eq!(sel(&p), "two");
+        p.expand_selection();
+        assert_eq!(sel(&p), "one two");
+        p.expand_selection();
+        assert_eq!(sel(&p), "one two\nthree");
     }
 
     #[test]

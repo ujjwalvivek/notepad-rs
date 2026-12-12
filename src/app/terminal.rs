@@ -32,6 +32,8 @@ pub struct TermPage {
     pub selecting: bool,
     /// The grid's top-left and cell size from the last paint.
     grid: Rect,
+    /// Sessions behind the "+N" chip (last paint).
+    pub hidden: Vec<usize>,
 }
 
 impl App {
@@ -328,6 +330,12 @@ impl App {
                 self.term.sessions[i].unseen = false;
             }
             Target::TermTabClose(i) => self.close_session(i),
+            Target::TermMore => {
+                let r = self.hits.iter().rev().find(|h| h.1 == Target::TermMore).map(|h| h.0);
+                let anchor = r.map(|r| (r.x, r.bottom() + 4.0)).unwrap_or((x, y));
+                self.open_menu(MenuKind::TermMore, anchor, false);
+                return;
+            }
             Target::TermNew => {
                 let cwd = self.term_cwd();
                 self.new_terminal(cwd);
@@ -476,13 +484,34 @@ impl App {
             hits.push((r, Target::TermCwd));
             chips_end = r.x - 10.0;
         }
-        let mut cx = tr.right() + 10.0;
-        for (i, s) in self.term.sessions.iter().enumerate() {
-            let label = session_label(s);
-            let w = (gfx.measure(&label, Font::Ui) + 56.0).min(220.0);
-            if cx + w + 34.0 > chips_end {
+        // Which session chips fit (the current one always does); the rest
+        // go behind a "+N" chip that lists them.
+        let n = self.term.sessions.len();
+        let widths: Vec<f32> = self.term.sessions.iter().map(|s| (gfx.measure(&session_label(s), Font::Ui) + 56.0).min(220.0)).collect();
+        let room = chips_end - (tr.right() + 10.0) - 34.0;
+        let mut shown: Vec<usize> = Vec::new();
+        let mut used = 0.0;
+        for i in 0..n {
+            let more = if i + 1 < n { 52.0 } else { 0.0 };
+            if used + widths[i] + 6.0 + more > room {
                 break;
             }
+            used += widths[i] + 6.0;
+            shown.push(i);
+        }
+        if !shown.contains(&self.term.active) && self.term.active < n {
+            while !shown.is_empty() && used + widths[self.term.active] + 6.0 + 52.0 > room {
+                let last = shown.pop().unwrap();
+                used -= widths[last] + 6.0;
+            }
+            shown.push(self.term.active);
+        }
+        let hidden: Vec<usize> = (0..n).filter(|i| !shown.contains(i)).collect();
+        let mut cx = tr.right() + 10.0;
+        for &i in &shown {
+            let s = &self.term.sessions[i];
+            let label = session_label(s);
+            let w = widths[i];
             let r = Rect::new(cx, y, w, 26.0);
             let current = i == self.term.active;
             let hot = hovered(r);
@@ -509,6 +538,22 @@ impl App {
             }
             cx += w + 6.0;
         }
+        if !hidden.is_empty() {
+            let label = format!("+{}", hidden.len());
+            let w = gfx.measure(&label, Font::Ui) + 30.0;
+            let r = Rect::new(cx, y, w, 26.0);
+            let hot = hovered(r);
+            let busy = hidden.iter().any(|&i| self.term.sessions[i].unseen);
+            gfx.fill(r, if hot { t.hover } else { t.editor_bg });
+            gfx.sketch_rect(r, if hot { t.text_muted } else { t.border_strong }, 1.0, 78);
+            if busy {
+                gfx.fill(Rect::new(r.x + 9.0, r.y + 10.5, 5.0, 5.0), t.accent);
+            }
+            gfx.text(&label, Font::Ui, Rect::new(r.x + 18.0, r.y, w - 22.0, 26.0), if hot { t.text } else { t.text_muted }, Align::Left);
+            hits.push((r, Target::TermMore));
+            cx += w + 6.0;
+        }
+        self.term.hidden = hidden;
         let plus = Rect::new(cx, y, 26.0, 26.0);
         let hot = hovered(plus);
         gfx.fill(plus, if hot { t.hover } else { t.editor_bg });
@@ -739,6 +784,19 @@ fn term_body(area: Rect) -> Rect {
 }
 
 /// Session chip text: the program's title if it set one, else the shell.
+/// A hidden session in the "+N" menu: its label, folder and state.
+pub(super) fn session_menu_label(s: &Shell) -> String {
+    let dir = s.screen.cwd.clone().unwrap_or_else(|| s.cwd.clone());
+    let state = if s.exited.is_some() {
+        "  ·  exited"
+    } else if s.unseen {
+        "  ·  new output"
+    } else {
+        ""
+    };
+    format!("{}  ·  {}{state}", session_label(s), tidy_path(&dir))
+}
+
 fn session_label(s: &Shell) -> String {
     let t = s.screen.title.trim();
     let looks_like_path = t.contains('\\') || t.to_lowercase().ends_with(".exe");

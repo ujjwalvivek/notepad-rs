@@ -126,6 +126,7 @@ when the page is closed, and frames from TUIs are drawn as crisp strokes.
 | Files | `Ctrl+N` new · `Ctrl+O` open · `Ctrl+S` save · `Ctrl+Shift+S` save as · `Ctrl+W` close · `Ctrl+Shift+T` reopen closed · `Ctrl+Tab` next |
 | Find | `Ctrl+F` find · `Ctrl+H` replace · `F3` / `Shift+F3` next/prev · `Alt+C/W/R` case/word/regex · `Ctrl+G` go to line |
 | Multi-cursor | `Ctrl+D` next occurrence · `Ctrl+Shift+L` all occurrences · `Ctrl+Alt+↑/↓` add caret · `Esc` single caret |
+| Selection | `Alt+Shift+→` expand by syntax (word → expression → brackets → block…) · `Alt+Shift+←` shrink |
 | Lines | `Alt+↑/↓` move · `Ctrl+Shift+D` duplicate · `Ctrl+Shift+K` delete · `Ctrl+L` select · `Ctrl+/` comment |
 | Split | `Ctrl+\` split / unsplit · `F6` other pane · drag a file from the rail onto the page |
 | Terminal | `` Ctrl+` `` open / close · `Ctrl+Shift+T` new session · `Ctrl+Shift+W` close session · `Ctrl+Tab` next session · `Ctrl+C` copy (with a selection, else interrupt) · `Ctrl+V` / right-click paste · `Shift+PgUp/PgDn` history |

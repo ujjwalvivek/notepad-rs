@@ -43,6 +43,8 @@ pub enum Command {
     TrimTrailing,
     // Selection
     SelectLine,
+    ExpandSelection,
+    ShrinkSelection,
     SelectNextOccurrence,
     SelectAllOccurrences,
     AddCaretAbove,
@@ -94,6 +96,8 @@ pub enum Command {
     ToggleMarkdownPreview,
     CopyPath,
     RevealInExplorer,
+    /// Switch to terminal session `n` (the "+N" chip's menu).
+    TermSession(usize),
 }
 
 pub struct CommandInfo {
@@ -143,6 +147,8 @@ pub static COMMANDS: &[CommandInfo] = cmds! {
     LowerCase, "Convert to Lowercase", ["ctrl+u"];
     TrimTrailing, "Trim Trailing Whitespace", [];
     SelectLine, "Select Line", ["ctrl+l"];
+    ExpandSelection, "Expand Selection", ["alt+shift+right"];
+    ShrinkSelection, "Shrink Selection", ["alt+shift+left"];
     SelectNextOccurrence, "Add Next Occurrence", ["ctrl+d"];
     SelectAllOccurrences, "Select All Occurrences", ["ctrl+shift+l"];
     AddCaretAbove, "Add Cursor Above", ["ctrl+alt+up"];

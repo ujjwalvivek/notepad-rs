@@ -68,6 +68,8 @@ pub const MENU_BAR: &[(&str, &[Option<Command>])] = &[
         &[
             Some(SelectAll),
             Some(SelectLine),
+            Some(ExpandSelection),
+            Some(ShrinkSelection),
             None,
             Some(SelectNextOccurrence),
             Some(SelectAllOccurrences),
@@ -213,6 +215,10 @@ impl App {
                 self.entry(Save),
                 self.entry(SaveAs),
             ],
+            MenuKind::TermMore => {
+                let hidden = self.term.hidden.clone();
+                hidden.iter().map(|&i| custom(super::terminal::session_menu_label(&self.term.sessions[i]), TermSession(i), false)).collect()
+            }
             MenuKind::Editor => vec![
                 self.entry(Cut),
                 self.entry(Copy),

@@ -433,7 +433,7 @@ impl App {
         }
         let Some(target) = target else { return };
         if self.term_open
-            && matches!(target, Target::TermPage | Target::TermTab(_) | Target::TermTabClose(_) | Target::TermNew | Target::TermClose | Target::TermLive | Target::TermCwd)
+            && matches!(target, Target::TermPage | Target::TermTab(_) | Target::TermTabClose(_) | Target::TermNew | Target::TermMore | Target::TermClose | Target::TermLive | Target::TermCwd)
         {
             if matches!(button, Button::Left | Button::Right) {
                 self.term_click(host, target, x, y, clicks, button == Button::Right);

@@ -104,6 +104,7 @@ pub enum Target {
     TermTab(usize),
     TermTabClose(usize),
     TermNew,
+    TermMore,
     TermClose,
     TermLive,
     TermCwd,
@@ -256,6 +257,8 @@ pub enum MenuKind {
     Status(StatusItem),
     Tab(usize),
     Editor,
+    /// Terminal sessions that don't fit in the header.
+    TermMore,
 }
 
 #[derive(Debug, Clone)]
@@ -1753,6 +1756,21 @@ impl App {
             TrimTrailing => self.doc_mut().editor.trim_trailing_whitespace(),
             SelectLine => {
                 self.doc_mut().editor.select_lines();
+                reveal = true;
+            }
+            TermSession(i) => {
+                if i < self.term.sessions.len() {
+                    self.term.active = i;
+                    self.term.sessions[i].unseen = false;
+                    self.focus = Focus::Terminal;
+                }
+            }
+            ExpandSelection => {
+                self.doc_mut().editor.expand_selection();
+                reveal = true;
+            }
+            ShrinkSelection => {
+                self.doc_mut().editor.shrink_selection();
                 reveal = true;
             }
             SelectNextOccurrence => {
