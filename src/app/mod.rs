@@ -146,6 +146,8 @@ pub enum Target {
     AgentModelMenu,
     AgentMenuItem(usize),
     AgentSelToggle,
+    AgentGroup(usize),
+    AgentCommandsToggle,
     // Source control page.
     GitPage,
     GitRow(usize),

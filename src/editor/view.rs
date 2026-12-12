@@ -1051,31 +1051,28 @@ impl Editor {
         let h = scopes.len() as f32 * line_h;
         let w = rect.w - SCROLLBAR_W;
         // One recessed shelf in the rail's tone from the window top down
-        // through the pinned rows: the header chips float on it too.
-        let shelf = theme.rail_bg;
-        gfx.fill(Rect::new(rect.x, full.y, rect.w, rect.y - full.y), shelf);
-        gfx.fill(Rect::new(rect.x, rect.y, w, h), shelf);
+        // Opaque above (no text under the header), then the pinned lines in
+        // a hand-drawn box that spans the code only; numbers stay in the gutter.
+        gfx.fill(Rect::new(rect.x, full.y, rect.w, rect.y - full.y), theme.editor_bg);
+        gfx.fill(Rect::new(rect.x, rect.y, w, h + 6.0), theme.editor_bg);
+        let bx = self.view.text_x - 8.0;
+        let boxr = Rect::new(bx, rect.y + 1.0, rect.x + w - bx - 6.0, h + 2.0);
+        gfx.fill(boxr, theme.rail_bg);
+        gfx.sketch_rect(boxr, theme.border_strong, 1.0, 211);
         let num_right = rect.x + self.view.gutter_w - 18.0 - 8.0;
         for (k, s) in scopes.iter().enumerate() {
-            let y = rect.y + k as f32 * line_h;
+            let y = rect.y + 2.0 + k as f32 * line_h;
             let row = Rect::new(rect.x, y, rect.w - SCROLLBAR_W, line_h);
             gfx.text(&(s.line + 1).to_string(), Font::Mono, Rect::new(rect.x + 10.0, y, num_right - rect.x - 10.0, line_h), theme.line_number, Align::Right);
             self.line_layout(gfx, theme, s.line);
             self.apply_spans(gfx, theme, s.line);
             let entry = self.view.cache.get(&s.line).unwrap();
             let seg_x = entry.seg_start as f32 * gfx.adv;
-            gfx.push_clip(Rect::new(self.view.text_x, y, self.view.text_w, line_h));
+            gfx.push_clip(Rect::new(self.view.text_x, y, boxr.right() - self.view.text_x - 4.0, line_h));
             gfx.draw_layout(&entry.layout, origin_x + seg_x, y, theme.editor_fg);
             gfx.pop_clip();
             self.paint_secret_masks(gfx, theme, &RowInfo { line: s.line, y, h: line_h }, origin_x);
             self.view.sticky.push((row, s.line));
-        }
-        // No edge line: the shelf melts into the page over a few pixels,
-        // so text scrolls *under* it instead of being cut off.
-        const FADE: usize = 14;
-        for i in 0..FADE {
-            let t = 1.0 - i as f32 / FADE as f32;
-            gfx.fill(Rect::new(rect.x, rect.y + h + i as f32, w, 1.0), shelf.alpha(0.92 * t * t));
         }
     }
 

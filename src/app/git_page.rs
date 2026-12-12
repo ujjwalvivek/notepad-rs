@@ -453,10 +453,11 @@ impl App {
         let mut ly = list_r.y - page.list_scroll;
         for (section, count, staged) in [("STAGED", staged_n, true), ("CHANGES", changes_n, false)] {
             let sr = Rect::new(list_r.x, ly + 3.0, list_r.w - 4.0, 24.0);
+            // Rows below use the same x / width.
             self.gfx.sketch_rect(sr, t.border_strong, 1.0, if staged { 74 } else { 75 });
             self.gfx.text(&format!("{section}  {count}"), Font::UiSmall, Rect::new(sr.x + 10.0, sr.y, 160.0, sr.h), t.text_muted, Align::Left);
             if count > 0 {
-                let b = Rect::new(sr.right() - 22.0, sr.y + 3.0, 18.0, 18.0);
+                let b = Rect::new(sr.right() - 24.0, sr.y + 3.0, 18.0, 18.0);
                 let bh = self.hovered(b);
                 if bh {
                     self.gfx.fill(b, t.active);

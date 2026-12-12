@@ -574,7 +574,11 @@ impl Cache {
             let x = x0 + b.indent;
             match &b.kind {
                 Kind::Rule => gfx.fill(Rect::new(x0, y, r.w - 56.0, 1.0), theme.border_strong),
-                Kind::Code => gfx.fill(Rect::new(x0, y - 4.0, r.w - 56.0, b.height + 4.0), theme.hover),
+                Kind::Code => {
+                    let cr = Rect::new(x0, y - 4.0, r.w - 56.0, b.height + 4.0);
+                    gfx.fill(cr, theme.hover);
+                    gfx.sketch_rect(cr, theme.border_strong, 1.0, 301 + (b.top as u32 % 97));
+                }
                 Kind::Quote => gfx.fill(Rect::new(x0, y, 3.0, b.height), theme.border_strong),
                 Kind::Table(..) => {
                     if let Some(tb) = &b.table {

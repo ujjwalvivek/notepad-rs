@@ -83,6 +83,20 @@ enum Item {
     Plan(Vec<(String, String)>),
     Permission { rpc: Value, title: String, options: Vec<(String, String, String)>, answer: Option<String> },
     Notice { text: String, error: bool },
+    /// End of a turn: duration, tool calls, context growth, cost.
+    Stats { secs: f32, tools: usize, tokens: Option<i64>, cost: Option<String> },
+}
+
+/// One visual row of the conversation.
+#[derive(Clone, Copy, PartialEq)]
+enum Row {
+    /// The agent's name above its turn.
+    Label,
+    Item(usize),
+    /// A run of tool calls folded into one line: (first item, count).
+    Group(usize, usize),
+    /// The agent is still working.
+    Typing,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -147,6 +161,12 @@ pub struct AgentPage {
     include_sel: bool,
     /// Last copied (item, code block or usize::MAX for the message).
     copied: Option<(usize, usize)>,
+    /// Tool runs the user unfolded (first item index).
+    open_groups: std::collections::HashSet<usize>,
+    commands_open: bool,
+    /// Turn in flight: start, tool calls so far, context used, cost.
+    turn: Option<(std::time::Instant, usize, Option<u64>, Option<f64>)>,
+    cost_amount: Option<f64>,
     scroll: f32,
     stick: bool,
     include_file: bool,
@@ -352,6 +372,9 @@ impl AgentPage {
                 if let (Some(used), Some(size)) = (u["used"].as_u64(), u["size"].as_u64()) {
                     self.usage = Some((used, size, cost));
                 }
+                if let Some(a) = u["cost"]["amount"].as_f64().or_else(|| u["cost"].as_f64()) {
+                    self.cost_amount = Some(a);
+                }
             }
             "plan" => {
                 let entries: Vec<(String, String)> = u["entries"]
@@ -439,6 +462,10 @@ impl App {
             resume,
             include_sel: true,
             copied: None,
+            open_groups: Default::default(),
+            commands_open: false,
+            turn: None,
+            cost_amount: None,
             scroll: 0.0,
             stick: true,
             include_file: true,
@@ -583,6 +610,19 @@ impl App {
                         },
                         Some(Pend::Prompt) => {
                             page.state = State::Ready;
+                            if let Some((started, tools0, used0, cost0)) = page.turn.take() {
+                                let tools = page.items.iter().filter(|i| matches!(i, Item::Tool { .. })).count() - tools0;
+                                let tokens = match (used0, page.usage.as_ref().map(|u| u.0)) {
+                                    (Some(a), Some(b)) => Some(b as i64 - a as i64),
+                                    (None, Some(b)) => Some(b as i64),
+                                    _ => None,
+                                };
+                                let cost = match (cost0, page.cost_amount) {
+                                    (a, Some(b)) if b - a.unwrap_or(0.0) > 0.0005 => Some(format!("${:.3}", b - a.unwrap_or(0.0))),
+                                    _ => None,
+                                };
+                                page.items.push(Item::Stats { secs: started.elapsed().as_secs_f32(), tools, tokens, cost });
+                            }
                             match error {
                                 Some(e) => page.notice(e["message"].as_str().unwrap_or("The turn failed").to_string(), true),
                                 None => match v["result"]["stopReason"].as_str().unwrap_or("end_turn") {
@@ -768,6 +808,8 @@ impl App {
             page.push(Item::User { text, md, msg: None });
             page.state = State::Working;
             page.turns += 1;
+            let tools = page.items.iter().filter(|i| matches!(i, Item::Tool { .. })).count();
+            page.turn = Some((std::time::Instant::now(), tools, page.usage.as_ref().map(|u| u.0), page.cost_amount));
             page.popup = None;
             page.input.set("");
         }
@@ -996,6 +1038,12 @@ impl App {
                 }
             }
             Target::AgentSelToggle => page.include_sel = !page.include_sel,
+            Target::AgentGroup(start) => {
+                if !page.open_groups.remove(&start) {
+                    page.open_groups.insert(start);
+                }
+            }
+            Target::AgentCommandsToggle => page.commands_open = !page.commands_open,
             Target::AgentChipRemove(i) => {
                 let tokens = mentions(&page.input.text(), &page.cwd);
                 if let Some((tok, _)) = tokens.get(i) {
@@ -1175,7 +1223,7 @@ impl App {
             State::Failed(_) => ("stopped".to_string(), t.danger),
         };
         let cwd_name = page.cwd.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| page.cwd.display().to_string());
-        self.gfx.fill_round(Rect::new(ar.right() + 14.0, y + 10.0, 6.0, 6.0), 3.0, state_color);
+        self.gfx.fill(Rect::new(ar.right() + 14.0, y + 10.0, 6.0, 6.0), state_color);
         self.gfx.text(&format!("{state_label}  ·  {cwd_name}"), Font::UiSmall, Rect::new(ar.right() + 26.0, y, 300.0, 26.0), t.text_muted, Align::Left);
         let mut rx = x0 + w;
         for (label, target, icon) in [("Close", Target::AgentClose, Icon::Close), ("New thread", Target::AgentNew, Icon::Plus)] {
@@ -1196,7 +1244,7 @@ impl App {
         let col_w = if side_w > 0.0 { w - side_w - 20.0 } else { w };
         let open_edits: Vec<usize> = page.edits.iter().enumerate().filter(|(_, e)| e.decided.is_none()).map(|(i, _)| i).collect();
         let edits_h = if open_edits.is_empty() { 0.0 } else { 34.0 };
-        let bottom = area.bottom() - 10.0;
+        let bottom = area.bottom() - 22.0;
         let ui_h = self.gfx.ui_line_h();
         let inner_w = col_w - 28.0;
         let text_h = page.input.content_height(&self.gfx, inner_w).clamp(ui_h, ui_h * 8.0);
@@ -1206,11 +1254,12 @@ impl App {
         let comp = Rect::new(x0, bottom - comp_h, col_w, comp_h);
         let body = Rect::new(x0, y + 40.0, col_w, (comp.y - edits_h - 10.0 - (y + 40.0)).max(60.0));
 
-        // Measure items.
-        let gap = 12.0;
-        let mut heights = Vec::with_capacity(page.items.len());
-        for k in 0..page.items.len() {
-            let h = self.agent_item_height(&mut page, k, col_w);
+        // Rows: turns hang off a thin rail; tool runs fold into one line.
+        let rows = agent_rows(&page);
+        let gap = 8.0;
+        let mut heights = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let h = self.agent_row_height(&mut page, *row, col_w);
             heights.push(h);
         }
         let total: f32 = heights.iter().sum::<f32>() + gap * heights.len() as f32;
@@ -1224,10 +1273,15 @@ impl App {
         }
         self.gfx.push_clip(Rect::new(body.x - 4.0, body.y, body.w + 8.0, body.h));
         let mut iy = body.y - page.scroll;
-        for k in 0..page.items.len() {
-            let h = heights[k];
-            if iy + h >= body.y && iy <= body.bottom() {
-                self.paint_agent_item(&mut page, k, Rect::new(body.x, iy, col_w, h), focused);
+        for (n, row) in rows.iter().enumerate() {
+            let h = heights[n];
+            if iy + h + gap >= body.y && iy <= body.bottom() {
+                let on = row_on_rail(&page, *row);
+                let next_on = rows.get(n + 1).map(|r| row_on_rail(&page, *r)).unwrap_or(false);
+                if on && next_on {
+                    self.gfx.fill(Rect::new(x0 + 5.0, iy + 10.0, 1.0, h + gap), t.border_strong);
+                }
+                self.paint_agent_row(&mut page, *row, Rect::new(x0, iy, col_w, h));
             }
             iy += h + gap;
         }
@@ -1325,7 +1379,7 @@ impl App {
             let hot = self.hovered(r);
             self.gfx.fill(r, if hot { t.hover } else { t.editor_bg });
             self.gfx.sketch_rect(r, if on { t.accent.alpha(0.55) } else { t.border_strong }, 1.0, 97);
-            self.gfx.fill_round(Rect::new(r.x + 9.0, r.y + r.h / 2.0 - 3.0, 6.0, 6.0), 3.0, if on { t.accent } else { t.text_dim });
+            self.gfx.fill(Rect::new(r.x + 9.0, r.y + r.h / 2.0 - 3.0, 6.0, 6.0), if on { t.accent } else { t.text_dim });
             self.gfx.text(&label, Font::UiSmall, Rect::new(r.x + 20.0, r.y, lw - 22.0, r.h), if on { t.text } else { t.text_dim }, Align::Left);
             self.hits.push((r, Target::AgentContext));
             tx = r.right() + 6.0;
@@ -1426,7 +1480,7 @@ impl App {
                         self.gfx.fill(r, t.hover);
                     }
                     if cur {
-                        self.gfx.fill_round(Rect::new(r.x + 10.0, r.y + 11.0, 6.0, 6.0), 3.0, t.accent);
+                        self.gfx.fill(Rect::new(r.x + 10.0, r.y + 11.0, 6.0, 6.0), t.accent);
                     }
                     self.gfx.text(name, Font::Ui, Rect::new(r.x + 26.0, r.y, r.w - 30.0, r.h), if cur { t.text } else { t.text_muted }, Align::Left);
                     self.hits.push((r, Target::AgentMenuItem(i)));
@@ -1545,7 +1599,7 @@ impl App {
             State::NeedsAuth => ("Sign-in needed", t.danger),
             State::Failed(_) => ("Stopped", t.danger),
         };
-        self.gfx.fill_round(Rect::new(x, y + 8.0, 6.0, 6.0), 3.0, color);
+        self.gfx.fill(Rect::new(x, y + 8.0, 6.0, 6.0), color);
         self.gfx.text(label, Font::Ui, Rect::new(x + 14.0, y, w - 14.0, 22.0), t.text_muted, Align::Left);
         y += 22.0;
         let secs = page.started.elapsed().as_secs();
@@ -1586,8 +1640,8 @@ impl App {
             section(self, "CONTEXT", &mut y);
             let frac = if *size > 0 { (*used as f32 / *size as f32).clamp(0.0, 1.0) } else { 0.0 };
             let bar = Rect::new(x, y + 4.0, w, 6.0);
-            self.gfx.fill_round(bar, 3.0, t.hover);
-            self.gfx.fill_round(Rect::new(bar.x, bar.y, (bar.w * frac).max(6.0), bar.h), 3.0, if frac > 0.85 { t.danger } else { t.accent });
+            self.gfx.fill(bar, t.hover);
+            self.gfx.fill(Rect::new(bar.x, bar.y, (bar.w * frac).max(6.0), bar.h), if frac > 0.85 { t.danger } else { t.accent });
             y += 16.0;
             let mut text = format!("{} of {} tokens", short(*used), short(*size));
             if let Some(c) = cost {
@@ -1603,8 +1657,8 @@ impl App {
             let done = entries.iter().filter(|e| e.1 == "completed").count();
             let frac = if entries.is_empty() { 0.0 } else { done as f32 / entries.len() as f32 };
             let bar = Rect::new(x, y + 4.0, w, 6.0);
-            self.gfx.fill_round(bar, 3.0, t.hover);
-            self.gfx.fill_round(Rect::new(bar.x, bar.y, (bar.w * frac).max(6.0), bar.h), 3.0, t.git_added);
+            self.gfx.fill(bar, t.hover);
+            self.gfx.fill(Rect::new(bar.x, bar.y, (bar.w * frac).max(6.0), bar.h), t.git_added);
             y += 16.0;
             line(self, &format!("{done} of {} done", entries.len()), t.text_muted, &mut y);
             if let Some((now, _)) = entries.iter().find(|e| e.1 == "in_progress") {
@@ -1640,260 +1694,360 @@ impl App {
             y += 10.0;
         }
 
-        // Slash commands.
-        if !page.commands.is_empty() && y + 60.0 < r.bottom() {
-            section(self, "COMMANDS", &mut y);
-            for (i, (name, desc)) in page.commands.iter().enumerate() {
-                if y + 22.0 > r.bottom() - 8.0 {
-                    break;
+        // Slash commands, folded by default (agents can list dozens).
+        if !page.commands.is_empty() && y + 30.0 < r.bottom() {
+            let head = Rect::new(r.x + 6.0, y - 2.0, r.w - 12.0, 22.0);
+            let hot = self.hovered(head);
+            if hot {
+                self.gfx.fill(head, t.hover);
+            }
+            self.gfx.text(&format!("COMMANDS  {}", page.commands.len()), Font::UiSmall, Rect::new(x, y - 2.0, w - 20.0, 22.0), if hot { t.text_muted } else { t.text_dim }, Align::Left);
+            self.gfx.icon(if page.commands_open { Icon::ChevronDown } else { Icon::ChevronRight }, Rect::new(x + w - 10.0, y + 5.0, 8.0, 8.0), t.text_dim, 1.0);
+            self.hits.push((head, Target::AgentCommandsToggle));
+            y += 24.0;
+            if page.commands_open {
+                for (i, (name, desc)) in page.commands.iter().enumerate() {
+                    if y + 22.0 > r.bottom() - 8.0 {
+                        break;
+                    }
+                    let row = Rect::new(r.x + 6.0, y, r.w - 12.0, 22.0);
+                    if self.hovered(row) {
+                        self.gfx.fill(row, t.hover);
+                    }
+                    let label = format!("/{name}");
+                    let nw = self.gfx.measure(&label, Font::UiSmall);
+                    self.gfx.text(&label, Font::UiSmall, Rect::new(x, y, nw + 4.0, 22.0), t.accent, Align::Left);
+                    self.gfx.text(desc, Font::UiSmall, Rect::new(x + nw + 10.0, y, (w - nw - 10.0).max(0.0), 22.0), t.text_dim, Align::Left);
+                    self.hits.push((row, Target::AgentCommand(i)));
+                    y += 22.0;
                 }
-                let row = Rect::new(r.x + 6.0, y, r.w - 12.0, 22.0);
-                if self.hovered(row) {
-                    self.gfx.fill(row, t.hover);
-                }
-                let label = format!("/{name}");
-                let nw = self.gfx.measure(&label, Font::UiSmall);
-                self.gfx.text(&label, Font::UiSmall, Rect::new(x, y, nw + 4.0, 22.0), t.accent, Align::Left);
-                self.gfx.text(desc, Font::UiSmall, Rect::new(x + nw + 10.0, y, (w - nw - 10.0).max(0.0), 22.0), t.text_dim, Align::Left);
-                self.hits.push((row, Target::AgentCommand(i)));
-                y += 22.0;
             }
         }
     }
 
-    fn agent_item_height(&mut self, page: &mut AgentPage, k: usize, col_w: f32) -> f32 {
+    fn agent_row_height(&mut self, page: &mut AgentPage, row: Row, col_w: f32) -> f32 {
         let lh = self.gfx.line_h;
+        let iw = col_w - 20.0;
         let cwd = page.cwd.clone();
-        match &mut page.items[k] {
-            Item::User { text, md, .. } => ensure_md(&self.gfx, &self.theme, md, text, col_w - 28.0, &cwd) + 20.0,
-            Item::Agent { text, md, .. } => ensure_md(&self.gfx, &self.theme, md, text, col_w, &cwd),
-            Item::Thought { text, md, open } => {
-                if *open {
-                    ensure_md(&self.gfx, &self.theme, md, text, col_w - 20.0, &cwd) + 26.0
-                } else {
-                    22.0
-                }
-            }
-            Item::Tool { locations, diffs, output, status, input, open, .. } => {
-                let mut h = 26.0;
-                if !locations.is_empty() || !diffs.is_empty() {
-                    h += 26.0;
-                }
-                if *open {
-                    if !input.is_empty() {
-                        h += lh * input.lines().take(12).count() as f32 + 14.0;
+        match row {
+            Row::Label | Row::Typing => 20.0,
+            Row::Group(..) => 24.0,
+            Row::Item(k) => match &mut page.items[k] {
+                Item::User { text, md, .. } => ensure_md(&self.gfx, &self.theme, md, text, col_w - 32.0, &cwd) + 38.0,
+                Item::Agent { text, md, .. } => ensure_md(&self.gfx, &self.theme, md, text, iw, &cwd),
+                Item::Thought { text, md, open } => {
+                    if *open {
+                        ensure_md(&self.gfx, &self.theme, md, text, iw - 20.0, &cwd) + 28.0
+                    } else {
+                        22.0
                     }
-                    if !output.is_empty() {
-                        h += lh * output.lines().take(30).count() as f32 + 14.0;
-                    }
-                } else if status == "failed" && !output.is_empty() {
-                    h += lh * output.lines().take(3).count() as f32 + 6.0;
                 }
-                h
-            }
-            Item::Plan(entries) => 26.0 + entries.len() as f32 * 22.0,
-            Item::Permission { .. } => 72.0,
-            Item::Notice { text, .. } => 22.0 * text.lines().count().max(1) as f32,
+                Item::Tool { output, input, open, .. } => {
+                    let mut h = 24.0;
+                    if *open {
+                        if !input.is_empty() {
+                            h += lh * input.lines().take(12).count() as f32 + 12.0;
+                        }
+                        if !output.is_empty() {
+                            h += lh * output.lines().take(30).count() as f32 + 12.0;
+                        }
+                    }
+                    h
+                }
+                Item::Plan(entries) => 34.0 + entries.len() as f32 * 22.0,
+                Item::Permission { .. } => 76.0,
+                Item::Notice { text, .. } => 20.0 * text.lines().count().max(1) as f32,
+                Item::Stats { .. } => 20.0,
+            },
         }
     }
 
-    /// A small "Copy" chip (shows "Copied" right after a click).
-    fn copy_chip(&mut self, at: Rect, copied: bool, target: Target) {
+    /// A square icon button for copying (turns into a check once used).
+    fn copy_btn(&mut self, at: Rect, copied: bool, target: Target) {
         let t = self.theme.clone();
-        let label = if copied { "Copied" } else { "Copy" };
         let hot = self.hovered(at);
         self.gfx.fill(at, if hot { t.active } else { t.overlay_bg });
-        self.gfx.sketch_rect(at, t.border_strong, 1.0, 170);
-        self.gfx.text(label, Font::UiSmall, at, if copied { t.git_added } else if hot { t.text } else { t.text_muted }, Align::Center);
+        self.gfx.sketch_rect(at, if hot { t.text_muted } else { t.border_strong }, 1.0, 170);
+        let (icon, ink) = if copied { (Icon::Check, t.git_added) } else { (Icon::Copy, if hot { t.text } else { t.text_muted }) };
+        self.gfx.icon(icon, at.inset(5.0, 5.0), ink, 1.0);
         self.hits.push((at, target));
     }
 
-    fn paint_agent_item(&mut self, page: &mut AgentPage, k: usize, r: Rect, _focused: bool) {
+    /// The small node on the turn rail.
+    fn rail_node(&mut self, x: f32, y: f32, color: Color, filled: bool) {
+        let r = Rect::new(x + 2.0, y, 7.0, 7.0);
+        self.gfx.fill(r, self.theme.editor_bg);
+        if filled {
+            self.gfx.fill(r, color);
+        } else {
+            self.gfx.sketch_rect(r, color, 1.0, 177);
+        }
+    }
+
+    fn paint_agent_row(&mut self, page: &mut AgentPage, row: Row, r: Rect) {
         let t = self.theme.clone();
         let lh = self.gfx.line_h;
+        let ix = r.x + 20.0;
+        let iw = r.w - 20.0;
         let mut new_links: Vec<(Rect, String)> = Vec::new();
-        let hovered = self.hovered(r);
-        let copied = |j: usize| page.copied == Some((k, j));
-        match &page.items[k] {
-            Item::User { md, .. } => {
-                self.gfx.fill(r, t.hover);
-                self.gfx.sketch_rect(r, t.border_strong, 1.0, 100 + k as u32);
-                self.gfx.fill(Rect::new(r.x, r.y + 6.0, 2.0, r.h - 12.0), t.accent);
-                if let Some(c) = &md.cache {
-                    new_links.extend(c.paint(&self.gfx, &t, Rect::new(r.x - 14.0, r.y - 10.0, r.w + 28.0, r.h + 10.0), 0.0));
-                }
-                if hovered {
-                    let was = copied(usize::MAX);
-                    self.copy_chip(Rect::new(r.right() - 66.0, r.y + 6.0, 58.0, 20.0), was, Target::AgentCopy(k));
+        match row {
+            Row::Label => {
+                self.rail_node(r.x, r.y + 6.0, t.accent, true);
+                self.gfx.text(&agent_title(&page.name).to_uppercase(), Font::UiSmall, Rect::new(ix, r.y, iw, 20.0), t.text_dim, Align::Left);
+            }
+            Row::Typing => {
+                // Three squares breathing while the agent works.
+                let phase = if self.caret_on { 0 } else { 1 };
+                for i in 0..3 {
+                    let on = (i + phase) % 2 == 0;
+                    self.gfx.fill(Rect::new(ix + i as f32 * 10.0, r.y + 7.0, 6.0, 6.0), if on { t.accent } else { t.accent.alpha(0.3) });
                 }
             }
-            Item::Agent { md, .. } => {
-                let blocks = md.cache.as_ref().map(|c| c.code_blocks()).unwrap_or_default();
-                if let Some(c) = &md.cache {
-                    new_links.extend(c.paint(&self.gfx, &t, Rect::new(r.x - 28.0, r.y - 20.0, r.w + 56.0, r.h + 20.0), 0.0));
+            Row::Group(start, count) => {
+                let items: Vec<(&str, &str, &str)> = page.items[start..start + count]
+                    .iter()
+                    .filter_map(|i| if let Item::Tool { kind, status, title, .. } = i { Some((kind.as_str(), status.as_str(), title.as_str())) } else { None })
+                    .collect();
+                let running = items.iter().find(|i| i.1 == "in_progress" || i.1 == "pending").map(|i| i.2.to_string());
+                let failed = items.iter().filter(|i| i.1 == "failed").count();
+                let open = page.open_groups.contains(&start);
+                let hot = self.hovered(r);
+                if hot {
+                    self.gfx.fill(Rect::new(ix - 6.0, r.y, iw + 6.0, r.h), t.hover);
                 }
-                // Each code block copies on its own.
-                for (j, (top, h, _)) in blocks.iter().enumerate() {
-                    let block = Rect::new(r.x, r.y + top - 4.0, r.w, h + 4.0);
-                    if self.hovered(block) {
-                        let was = copied(j);
-                        self.copy_chip(Rect::new(block.right() - 66.0, block.y + 6.0, 58.0, 20.0), was, Target::AgentCopyCode(k, j));
-                    }
-                }
-                if hovered && !blocks.iter().any(|(top, h, _)| self.hovered(Rect::new(r.x, r.y + top - 4.0, r.w, h + 4.0))) {
-                    let was = copied(usize::MAX);
-                    self.copy_chip(Rect::new(r.right() - 66.0, r.y - 2.0, 58.0, 20.0), was, Target::AgentCopy(k));
-                }
-            }
-            Item::Thought { text, md, open } => {
-                let head = Rect::new(r.x, r.y, r.w, 22.0);
-                self.hits.push((head, Target::AgentToggle(k)));
-                self.gfx.icon(Icon::Spark, Rect::new(r.x, r.y + 5.0, 12.0, 12.0), t.text_dim, 1.0);
-                self.gfx.icon(if *open { Icon::ChevronDown } else { Icon::ChevronRight }, Rect::new(r.x + 18.0, r.y + 7.0, 8.0, 8.0), t.text_dim, 1.0);
-                if *open {
-                    self.gfx.text("Thinking", Font::UiSmall, Rect::new(r.x + 32.0, r.y, r.w - 32.0, 22.0), t.text_dim, Align::Left);
-                    if let Some(c) = &md.cache {
-                        self.gfx.fill(Rect::new(r.x + 5.0, r.y + 26.0, 1.0, r.h - 28.0), t.border_strong);
-                        self.gfx.push_fade(0.65, 0.0, 0.0);
-                        c.paint(&self.gfx, &t, Rect::new(r.x + 20.0 - 28.0, r.y + 26.0 - 20.0, r.w - 20.0 + 56.0, r.h - 26.0 + 20.0), 0.0);
-                        self.gfx.pop_fade();
-                    }
+                if running.is_some() {
+                    self.rail_node(r.x, r.y + 8.0, t.accent, self.caret_on);
+                } else if failed > 0 {
+                    self.gfx.icon(Icon::Close, Rect::new(r.x - 1.0, r.y + 6.0, 12.0, 12.0), t.danger, 1.0);
                 } else {
-                    let first: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect();
-                    let hot = self.hovered(head);
-                    self.gfx.text(&format!("Thinking · {first}"), Font::UiSmall, Rect::new(r.x + 32.0, r.y, r.w - 32.0, r.h), if hot { t.text_muted } else { t.text_dim }, Align::Left);
+                    self.gfx.icon(Icon::Check, Rect::new(r.x - 1.0, r.y + 6.0, 12.0, 12.0), t.git_added, 1.0);
                 }
+                let kinds: Vec<&str> = items.iter().map(|i| i.0).collect();
+                let mut label = summarize_kinds(&kinds);
+                if failed > 0 {
+                    label.push_str(&format!(" · {failed} failed"));
+                }
+                self.gfx.icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, Rect::new(ix, r.y + 8.0, 8.0, 8.0), t.text_dim, 1.0);
+                let lw = self.gfx.measure(&label, Font::UiSmall);
+                self.gfx.text(&label, Font::UiSmall, Rect::new(ix + 16.0, r.y, iw - 16.0, r.h), if hot { t.text } else { t.text_muted }, Align::Left);
+                if let Some(now) = running {
+                    let x = ix + 16.0 + lw + 12.0;
+                    self.gfx.text(&now, Font::UiSmall, Rect::new(x, r.y, (r.right() - x).max(0.0), r.h), t.accent, Align::Left);
+                }
+                self.hits.push((r, Target::AgentGroup(start)));
             }
-            Item::Tool { title, kind, status, locations, diffs, output, input, open, .. } => {
-                let expandable = !input.is_empty() || !output.is_empty();
-                let head = Rect::new(r.x, r.y, r.w, 26.0);
-                if expandable {
-                    self.hits.push((head, Target::AgentToggle(k)));
-                }
-                let (glyph, color) = match status.as_str() {
-                    "completed" => ("✓", t.git_added),
-                    "failed" => ("✗", t.danger),
-                    "in_progress" => ("●", t.accent),
-                    _ => ("○", t.text_dim),
-                };
-                self.gfx.text(glyph, Font::UiStrong, Rect::new(r.x, r.y, 16.0, 26.0), color, Align::Center);
-                let kw = self.gfx.measure(kind, Font::UiSmall) + 12.0;
-                let tag = Rect::new(r.x + 22.0, r.y + 4.0, kw, 18.0);
-                self.gfx.sketch_rect(tag, t.border_strong, 1.0, 110 + k as u32);
-                self.gfx.text(kind, Font::UiSmall, tag, t.text_muted, Align::Center);
-                let title = if title.is_empty() { "Tool call".to_string() } else { title.clone() };
-                let hot = expandable && self.hovered(head);
-                self.gfx.text(&title, Font::Ui, Rect::new(tag.right() + 8.0, r.y, r.w - kw - 60.0, 26.0), if hot { t.accent } else { t.text }, Align::Left);
-                if expandable {
-                    self.gfx.icon(if *open { Icon::ChevronDown } else { Icon::ChevronRight }, Rect::new(r.right() - 16.0, r.y + 9.0, 8.0, 8.0), t.text_dim, 1.0);
-                }
-                let mut cx = r.x + 22.0;
-                let cy = r.y + 28.0;
-                for (j, (p, old, new)) in diffs.iter().enumerate() {
-                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let (add, del) = count_changes(old.as_deref().unwrap_or(""), new);
-                    let label = format!("+{add} −{del}  {name}");
-                    let lw = self.gfx.measure(&label, Font::UiSmall) + 16.0;
-                    let cr = Rect::new(cx, cy, lw, 22.0);
-                    let hot = self.hovered(cr);
-                    self.gfx.fill(cr, if hot { t.hover } else { t.editor_bg });
-                    self.gfx.sketch_rect(cr, if hot { t.text_muted } else { t.border_strong }, 1.0, 120 + j as u32);
-                    self.gfx.text(&label, Font::UiSmall, cr, t.text_muted, Align::Center);
-                    self.hits.push((cr, Target::AgentDiff(k, j)));
-                    cx += lw + 6.0;
-                }
-                for (p, line) in locations.iter().take(6) {
-                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let label = match line {
-                        Some(l) => format!("{name}:{l}"),
-                        None => name,
-                    };
-                    let lw = self.gfx.measure(&label, Font::UiSmall) + 16.0;
-                    if cx + lw > r.right() {
-                        break;
-                    }
-                    let cr = Rect::new(cx, cy, lw, 22.0);
-                    let hot = self.hovered(cr);
-                    self.gfx.fill(cr, if hot { t.hover } else { t.editor_bg });
-                    self.gfx.sketch_rect(cr, if hot { t.text_muted } else { t.border_strong }, 1.0, 130 + cx as u32);
-                    self.gfx.text(&label, Font::UiSmall, cr, if hot { t.text } else { t.text_dim }, Align::Center);
-                    let target = match line {
-                        Some(l) => format!("open:{}:{l}", p.display()),
-                        None => format!("open:{}", p.display()),
-                    };
-                    new_links.push((cr, target));
-                    cx += lw + 6.0;
-                }
-                let mut oy = if locations.is_empty() && diffs.is_empty() { r.y + 28.0 } else { r.y + 54.0 };
-                // A mono box of lines (tool input / output).
-                let boxed = |this: &mut App, text: &str, max: usize, ink: Color, oy: &mut f32| {
-                    let n = text.lines().take(max).count();
-                    let bx = Rect::new(r.x + 22.0, *oy, r.w - 22.0, n as f32 * lh + 8.0);
-                    this.gfx.fill(bx, t.hover);
-                    for (j, l) in text.lines().take(max).enumerate() {
-                        let l = l.replace('\t', "    ");
-                        this.gfx.text(&l, Font::Mono, Rect::new(bx.x + 10.0, bx.y + 4.0 + j as f32 * lh, bx.w - 20.0, lh), ink, Align::Left);
-                    }
-                    *oy += bx.h + 6.0;
-                };
-                if *open {
-                    if !input.is_empty() {
-                        boxed(self, input, 12, t.text_muted, &mut oy);
-                    }
-                    if !output.is_empty() {
-                        boxed(self, output, 30, if status == "failed" { t.danger } else { t.text_dim }, &mut oy);
-                    }
-                } else if status == "failed" && !output.is_empty() {
-                    for (j, l) in output.lines().take(3).enumerate() {
-                        self.gfx.text(l, Font::Mono, Rect::new(r.x + 22.0, oy + j as f32 * lh, r.w - 22.0, lh), t.danger, Align::Left);
-                    }
-                }
-            }
-            Item::Plan(entries) => {
-                self.gfx.text("Plan", Font::UiStrong, Rect::new(r.x, r.y, 200.0, 24.0), t.text_muted, Align::Left);
-                for (j, (text, status)) in entries.iter().enumerate() {
-                    let yy = r.y + 26.0 + j as f32 * 22.0;
-                    let (glyph, c) = match status.as_str() {
-                        "completed" => ("✓", t.git_added),
-                        "in_progress" => ("●", t.accent),
-                        _ => ("○", t.text_dim),
-                    };
-                    self.gfx.text(glyph, Font::UiSmall, Rect::new(r.x + 4.0, yy, 14.0, 22.0), c, Align::Center);
-                    self.gfx.text(text, Font::Ui, Rect::new(r.x + 24.0, yy, r.w - 24.0, 22.0), if status == "completed" { t.text_dim } else { t.text }, Align::Left);
-                }
-            }
-            Item::Permission { title, options, answer, .. } => {
-                let card = Rect::new(r.x, r.y, r.w, r.h);
-                self.gfx.fill(card, t.overlay_bg);
-                self.gfx.sketch_rect(card, if answer.is_none() { t.accent.alpha(0.7) } else { t.border_strong }, 1.0, 140 + k as u32);
-                self.gfx.text(&format!("Allow: {title}"), Font::UiStrong, Rect::new(card.x + 14.0, card.y + 4.0, card.w - 28.0, 28.0), t.text, Align::Left);
-                match answer {
-                    Some(a) => {
-                        self.gfx.text(&format!("Answered: {a}"), Font::UiSmall, Rect::new(card.x + 14.0, card.y + 36.0, card.w - 28.0, 26.0), t.text_dim, Align::Left);
-                    }
-                    None => {
-                        let mut bx = card.x + 14.0;
-                        for (j, (_, name, kind)) in options.iter().enumerate() {
-                            let lw = self.gfx.measure(name, Font::UiSmall) + 24.0;
-                            let br = Rect::new(bx, card.y + 36.0, lw, 26.0);
-                            let hot = self.hovered(br);
-                            let allow = kind.starts_with("allow");
-                            if allow {
-                                self.gfx.fill(br, if hot { t.accent } else { t.accent.alpha(0.85) });
-                            } else {
-                                self.gfx.fill(br, if hot { t.active } else { t.overlay_bg });
-                                self.gfx.sketch_rect(br, t.border_strong, 1.0, 150 + j as u32);
-                            }
-                            self.gfx.text(name, Font::UiSmall, br, if allow { t.accent_text } else { t.text_muted }, Align::Center);
-                            self.hits.push((br, Target::AgentOption(k, j)));
-                            bx += lw + 8.0;
+            Row::Item(k) => {
+                let hovered = self.hovered(r);
+                let copied = |j: usize| page.copied == Some((k, j));
+                match &page.items[k] {
+                    Item::User { md, .. } => {
+                        self.gfx.fill(r, t.accent.alpha(0.05));
+                        self.gfx.sketch_rect(r, t.accent.alpha(0.35), 1.0, 100 + k as u32);
+                        self.gfx.fill(Rect::new(r.x + 12.0, r.y + 12.0, 5.0, 5.0), t.accent);
+                        self.gfx.text("YOU", Font::UiSmall, Rect::new(r.x + 24.0, r.y + 4.0, 100.0, 20.0), t.text_dim, Align::Left);
+                        if let Some(c) = &md.cache {
+                            new_links.extend(c.paint(&self.gfx, &t, Rect::new(r.x + 16.0 - 28.0, r.y + 26.0 - 20.0, r.w - 32.0 + 56.0, r.h - 26.0 + 20.0), 0.0));
+                        }
+                        if hovered {
+                            let was = copied(usize::MAX);
+                            self.copy_btn(Rect::new(r.right() - 28.0, r.y + 4.0, 22.0, 22.0), was, Target::AgentCopy(k));
                         }
                     }
-                }
-            }
-            Item::Notice { text, error } => {
-                for (j, l) in text.lines().enumerate() {
-                    self.gfx.text(l, Font::UiSmall, Rect::new(r.x, r.y + j as f32 * 22.0, r.w, 22.0), if *error { t.danger } else { t.text_dim }, Align::Left);
+                    Item::Agent { md, .. } => {
+                        self.rail_node(r.x, r.y + 7.0, t.text_muted, false);
+                        let blocks = md.cache.as_ref().map(|c| c.code_blocks()).unwrap_or_default();
+                        if let Some(c) = &md.cache {
+                            new_links.extend(c.paint(&self.gfx, &t, Rect::new(ix - 28.0, r.y - 20.0, iw + 56.0, r.h + 20.0), 0.0));
+                        }
+                        let mut in_block = false;
+                        for (j, (top, h, _)) in blocks.iter().enumerate() {
+                            let block = Rect::new(ix, r.y + top - 4.0, iw, h + 4.0);
+                            if self.hovered(block) {
+                                in_block = true;
+                                let was = copied(j);
+                                self.copy_btn(Rect::new(block.right() - 28.0, block.y + 5.0, 22.0, 22.0), was, Target::AgentCopyCode(k, j));
+                            }
+                        }
+                        if hovered && !in_block {
+                            let was = copied(usize::MAX);
+                            self.copy_btn(Rect::new(r.right() - 24.0, r.y - 2.0, 22.0, 22.0), was, Target::AgentCopy(k));
+                        }
+                    }
+                    Item::Thought { text, md, open } => {
+                        self.rail_node(r.x, r.y + 7.0, t.text_dim, false);
+                        let head = Rect::new(ix - 6.0, r.y, iw + 6.0, 22.0);
+                        let hot = self.hovered(head);
+                        if hot {
+                            self.gfx.fill(head, t.hover);
+                        }
+                        self.hits.push((head, Target::AgentToggle(k)));
+                        self.gfx.icon(if *open { Icon::ChevronDown } else { Icon::ChevronRight }, Rect::new(ix, r.y + 7.0, 8.0, 8.0), t.text_dim, 1.0);
+                        self.gfx.icon(Icon::Spark, Rect::new(ix + 14.0, r.y + 5.0, 12.0, 12.0), t.text_dim, 1.0);
+                        if *open {
+                            self.gfx.text("Thinking", Font::UiSmall, Rect::new(ix + 32.0, r.y, iw - 32.0, 22.0), t.text_dim, Align::Left);
+                            if let Some(c) = &md.cache {
+                                self.gfx.fill(Rect::new(ix + 4.0, r.y + 26.0, 1.0, r.h - 28.0), t.border_strong);
+                                self.gfx.push_fade(0.65, 0.0, 0.0);
+                                c.paint(&self.gfx, &t, Rect::new(ix + 20.0 - 28.0, r.y + 28.0 - 20.0, iw - 20.0 + 56.0, r.h - 28.0 + 20.0), 0.0);
+                                self.gfx.pop_fade();
+                            }
+                        } else {
+                            let first: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(180).collect();
+                            self.gfx.text(&format!("Thinking  {first}"), Font::UiSmall, Rect::new(ix + 32.0, r.y, iw - 32.0, 22.0), if hot { t.text_muted } else { t.text_dim }, Align::Left);
+                        }
+                    }
+                    Item::Tool { title, kind, status, locations, diffs, output, input, open, .. } => {
+                        let expandable = !input.is_empty() || !output.is_empty();
+                        let head = Rect::new(ix - 6.0, r.y, iw + 6.0, 24.0);
+                        let hot = self.hovered(head);
+                        if hot {
+                            self.gfx.fill(head, t.hover);
+                        }
+                        if expandable {
+                            self.hits.push((head, Target::AgentToggle(k)));
+                        }
+                        match status.as_str() {
+                            "completed" => self.gfx.icon(Icon::Check, Rect::new(r.x - 1.0, r.y + 6.0, 12.0, 12.0), t.git_added, 1.0),
+                            "failed" => self.gfx.icon(Icon::Close, Rect::new(r.x - 1.0, r.y + 6.0, 12.0, 12.0), t.danger, 1.0),
+                            "in_progress" => self.rail_node(r.x, r.y + 8.0, t.accent, self.caret_on),
+                            _ => self.rail_node(r.x, r.y + 8.0, t.text_dim, false),
+                        }
+                        self.gfx.icon(kind_icon(kind), Rect::new(ix, r.y + 6.0, 12.0, 12.0), t.text_dim, 1.0);
+                        // Chips on the right: diffs, then the first location.
+                        let mut rx = r.right() - if expandable { 18.0 } else { 4.0 };
+                        let mut chips: Vec<(String, Option<Target>, Option<String>)> = Vec::new();
+                        for (j, (p, old, new)) in diffs.iter().enumerate() {
+                            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            let (add, del) = count_changes(old.as_deref().unwrap_or(""), new);
+                            chips.push((format!("+{add} −{del} {name}"), Some(Target::AgentDiff(k, j)), None));
+                        }
+                        if let Some((p, line)) = locations.first() {
+                            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            let (label, link) = match line {
+                                Some(l) => (format!("{name}:{l}"), format!("open:{}:{l}", p.display())),
+                                None => (name, format!("open:{}", p.display())),
+                            };
+                            chips.push((label, None, Some(link)));
+                        }
+                        for (j, (label, target, link)) in chips.iter().enumerate().rev() {
+                            let lw = self.gfx.measure(label, Font::UiSmall) + 14.0;
+                            if rx - lw < ix + 140.0 {
+                                break;
+                            }
+                            rx -= lw;
+                            let cr = Rect::new(rx, r.y + 3.0, lw, 18.0);
+                            let ch = self.hovered(cr);
+                            self.gfx.fill(cr, if ch { t.active } else { t.editor_bg });
+                            self.gfx.sketch_rect(cr, if ch { t.text_muted } else { t.border_strong }, 1.0, 120 + j as u32 + k as u32);
+                            self.gfx.text(label, Font::UiSmall, cr, if ch { t.text } else { t.text_dim }, Align::Center);
+                            match (target, link) {
+                                (Some(tg), _) => self.hits.push((cr, *tg)),
+                                (None, Some(l)) => new_links.push((cr, l.clone())),
+                                _ => {}
+                            }
+                            rx -= 6.0;
+                        }
+                        let title = if title.is_empty() { kind.clone() } else { title.replace('\n', " ") };
+                        let ink = if status == "failed" { t.danger } else if hot { t.text } else { t.text_muted };
+                        self.gfx.text(&title, Font::Ui, Rect::new(ix + 20.0, r.y, (rx - ix - 26.0).max(40.0), 24.0), ink, Align::Left);
+                        if expandable {
+                            self.gfx.icon(if *open { Icon::ChevronDown } else { Icon::ChevronRight }, Rect::new(r.right() - 12.0, r.y + 8.0, 8.0, 8.0), t.text_dim, 1.0);
+                        }
+                        if *open {
+                            let mut oy = r.y + 26.0;
+                            for (text, max, ink) in [(input, 12usize, t.text_muted), (output, 30, if status == "failed" { t.danger } else { t.text_dim })] {
+                                if text.is_empty() {
+                                    continue;
+                                }
+                                let n = text.lines().take(max).count();
+                                let bx = Rect::new(ix + 20.0, oy, iw - 20.0, n as f32 * lh + 8.0);
+                                self.gfx.fill(bx, t.hover);
+                                self.gfx.sketch_rect(bx, t.border, 1.0, 180 + k as u32);
+                                for (j, l) in text.lines().take(max).enumerate() {
+                                    self.gfx.text(&l.replace('\t', "    "), Font::Mono, Rect::new(bx.x + 10.0, bx.y + 4.0 + j as f32 * lh, bx.w - 20.0, lh), ink, Align::Left);
+                                }
+                                oy += bx.h + 4.0;
+                            }
+                        }
+                    }
+                    Item::Plan(entries) => {
+                        self.rail_node(r.x, r.y + 12.0, t.text_muted, false);
+                        let bx = Rect::new(ix, r.y, iw.min(520.0), r.h);
+                        self.gfx.sketch_rect(bx, t.border_strong, 1.0, 190 + k as u32);
+                        let done = entries.iter().filter(|e| e.1 == "completed").count();
+                        self.gfx.text(&format!("PLAN  {done}/{}", entries.len()), Font::UiSmall, Rect::new(bx.x + 12.0, bx.y + 4.0, 200.0, 22.0), t.text_dim, Align::Left);
+                        for (j, (text, status)) in entries.iter().enumerate() {
+                            let yy = bx.y + 28.0 + j as f32 * 22.0;
+                            match status.as_str() {
+                                "completed" => self.gfx.icon(Icon::Check, Rect::new(bx.x + 12.0, yy + 5.0, 12.0, 12.0), t.git_added, 1.0),
+                                "in_progress" => self.gfx.fill(Rect::new(bx.x + 14.0, yy + 8.0, 7.0, 7.0), t.accent),
+                                _ => self.gfx.sketch_rect(Rect::new(bx.x + 14.0, yy + 8.0, 7.0, 7.0), t.text_dim, 1.0, 200 + j as u32),
+                            }
+                            let ink = match status.as_str() {
+                                "completed" => t.text_dim,
+                                "in_progress" => t.text,
+                                _ => t.text_muted,
+                            };
+                            self.gfx.text(text, Font::Ui, Rect::new(bx.x + 32.0, yy, bx.w - 44.0, 22.0), ink, Align::Left);
+                        }
+                    }
+                    Item::Permission { title, options, answer, .. } => {
+                        self.rail_node(r.x, r.y + 12.0, t.accent, answer.is_none());
+                        let card = Rect::new(ix, r.y, iw, r.h);
+                        self.gfx.fill(card, t.overlay_bg);
+                        self.gfx.sketch_rect(card, if answer.is_none() { t.accent.alpha(0.7) } else { t.border_strong }, 1.0, 140 + k as u32);
+                        self.gfx.icon(Icon::Eye, Rect::new(card.x + 12.0, card.y + 10.0, 13.0, 13.0), if answer.is_none() { t.accent } else { t.text_dim }, 1.0);
+                        self.gfx.text(&format!("Allow {title}?"), Font::UiStrong, Rect::new(card.x + 32.0, card.y + 4.0, card.w - 44.0, 26.0), t.text, Align::Left);
+                        match answer {
+                            Some(a) => {
+                                self.gfx.text(&format!("Answered: {a}"), Font::UiSmall, Rect::new(card.x + 32.0, card.y + 38.0, card.w - 44.0, 26.0), t.text_dim, Align::Left);
+                            }
+                            None => {
+                                let mut bx = card.x + 32.0;
+                                for (j, (_, name, kind)) in options.iter().enumerate() {
+                                    let lw = self.gfx.measure(name, Font::UiSmall) + 24.0;
+                                    let br = Rect::new(bx, card.y + 38.0, lw, 26.0);
+                                    let hot = self.hovered(br);
+                                    if kind.starts_with("allow") {
+                                        self.gfx.fill(br, if hot { t.accent } else { t.accent.alpha(0.85) });
+                                        self.gfx.text(name, Font::UiSmall, br, t.accent_text, Align::Center);
+                                    } else {
+                                        self.gfx.fill(br, if hot { t.active } else { t.overlay_bg });
+                                        self.gfx.sketch_rect(br, t.border_strong, 1.0, 150 + j as u32);
+                                        self.gfx.text(name, Font::UiSmall, br, t.text_muted, Align::Center);
+                                    }
+                                    self.hits.push((br, Target::AgentOption(k, j)));
+                                    bx += lw + 8.0;
+                                }
+                            }
+                        }
+                    }
+                    Item::Notice { text, error } => {
+                        let ink = if *error { t.danger } else { t.text_dim };
+                        for (j, l) in text.lines().enumerate() {
+                            let yy = r.y + j as f32 * 20.0;
+                            if j == 0 {
+                                self.gfx.fill(Rect::new(r.x + 3.0, yy + 8.0, 4.0, 4.0), ink);
+                            }
+                            self.gfx.text(l, Font::UiSmall, Rect::new(ix, yy, iw, 20.0), ink, Align::Left);
+                        }
+                    }
+                    Item::Stats { secs, tools, tokens, cost } => {
+                        self.gfx.icon(Icon::Clock, Rect::new(ix, r.y + 4.0, 12.0, 12.0), t.text_dim, 1.0);
+                        let mut parts = vec![secs_label(*secs)];
+                        if *tools > 0 {
+                            parts.push(format!("{tools} tool call{}", if *tools == 1 { "" } else { "s" }));
+                        }
+                        if let Some(n) = tokens {
+                            if *n != 0 {
+                                parts.push(format!("{}{} context", if *n > 0 { "+" } else { "−" }, short(n.unsigned_abs())));
+                            }
+                        }
+                        if let Some(c) = cost {
+                            parts.push(c.clone());
+                        }
+                        self.gfx.text(&parts.join("  ·  "), Font::UiSmall, Rect::new(ix + 18.0, r.y, iw - 18.0, 20.0), t.text_dim, Align::Left);
+                    }
                 }
             }
         }
@@ -1932,15 +2086,111 @@ impl App {
         }
         let name = agent_title(&page.name);
         Some(if page.needs_you() {
-            (format!("● {name} needs you"), self.theme.accent)
+            (format!("■ {name} needs you"), self.theme.accent)
         } else {
             match &page.state {
-                State::Working => (format!("● {name} working"), self.theme.accent),
-                State::Failed(_) | State::NeedsAuth => (format!("● {name} stopped"), self.theme.danger),
-                _ => (format!("● {name}"), self.theme.text_dim),
+                State::Working => (format!("■ {name} working"), self.theme.accent),
+                State::Failed(_) | State::NeedsAuth => (format!("■ {name} stopped"), self.theme.danger),
+                _ => (format!("■ {name}"), self.theme.text_dim),
             }
         })
     }
+}
+
+/// The conversation as rows: a label at the start of each agent turn, and
+/// runs of 2+ tool calls folded into one summary row (unless unfolded).
+fn agent_rows(page: &AgentPage) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let n = page.items.len();
+    let mut in_turn = false;
+    let mut i = 0;
+    while i < n {
+        let agentish = matches!(page.items[i], Item::Agent { .. } | Item::Tool { .. } | Item::Thought { .. } | Item::Plan(_) | Item::Permission { .. });
+        if agentish && !in_turn {
+            rows.push(Row::Label);
+            in_turn = true;
+        }
+        if matches!(page.items[i], Item::User { .. } | Item::Stats { .. }) {
+            in_turn = false;
+        }
+        if matches!(page.items[i], Item::Tool { .. }) {
+            let start = i;
+            while i < n && matches!(page.items[i], Item::Tool { .. }) {
+                i += 1;
+            }
+            let count = i - start;
+            if count >= 2 {
+                rows.push(Row::Group(start, count));
+                if page.open_groups.contains(&start) {
+                    rows.extend((start..i).map(Row::Item));
+                }
+            } else {
+                rows.push(Row::Item(start));
+            }
+            continue;
+        }
+        rows.push(Row::Item(i));
+        i += 1;
+    }
+    if page.state == State::Working {
+        if !in_turn {
+            rows.push(Row::Label);
+        }
+        rows.push(Row::Typing);
+    }
+    rows
+}
+
+/// Rows that belong to an agent turn sit on its rail.
+fn row_on_rail(page: &AgentPage, row: Row) -> bool {
+    match row {
+        Row::Label | Row::Group(..) | Row::Typing => true,
+        Row::Item(k) => !matches!(page.items[k], Item::User { .. } | Item::Notice { .. }),
+    }
+}
+
+fn kind_icon(kind: &str) -> Icon {
+    match kind {
+        "read" => Icon::File,
+        "edit" | "delete" | "move" => Icon::Pencil,
+        "search" => Icon::Search,
+        "execute" => Icon::Terminal,
+        "fetch" => Icon::ArrowDown,
+        _ => Icon::Spark,
+    }
+}
+
+/// "9 reads · 2 commands · 1 search"
+fn summarize_kinds(kinds: &[&str]) -> String {
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for k in kinds {
+        match counts.iter_mut().find(|(c, _)| c == k) {
+            Some(e) => e.1 += 1,
+            None => counts.push((k, 1)),
+        }
+    }
+    counts
+        .iter()
+        .map(|(k, n)| {
+            let (one, many) = match *k {
+                "read" => ("read", "reads"),
+                "edit" => ("edit", "edits"),
+                "execute" => ("command", "commands"),
+                "search" => ("search", "searches"),
+                "fetch" => ("fetch", "fetches"),
+                "delete" => ("delete", "deletes"),
+                "move" => ("move", "moves"),
+                "think" => ("thought", "thoughts"),
+                _ => ("step", "steps"),
+            };
+            format!("{n} {}", if *n == 1 { one } else { many })
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn secs_label(s: f32) -> String {
+    if s < 60.0 { format!("{s:.1}s") } else { format!("{}m {:02}s", s as u64 / 60, s as u64 % 60) }
 }
 
 /// `@path` tokens in a prompt that name real files (relative to the

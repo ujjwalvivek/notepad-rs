@@ -432,7 +432,7 @@ impl App {
                     | Target::AgentEdit(_) | Target::AgentKeep(_) | Target::AgentKeepAll | Target::AgentRevert(_) | Target::AgentReviewClose
                     | Target::AgentPopup(_) | Target::AgentChipRemove(_) | Target::AgentAttach | Target::AgentSlash | Target::AgentCommand(_)
                     | Target::AgentCopy(_) | Target::AgentCopyCode(..) | Target::AgentToggle(_) | Target::AgentModeMenu | Target::AgentModelMenu
-                    | Target::AgentMenuItem(_) | Target::AgentSelToggle
+                    | Target::AgentMenuItem(_) | Target::AgentSelToggle | Target::AgentGroup(_) | Target::AgentCommandsToggle
             )
         {
             if button == Button::Left {
@@ -790,7 +790,7 @@ impl App {
             Some(t @ (Target::GitRow(_) | Target::GitStage(_) | Target::GitDiff | Target::GitPage)) => self.git_wheel(Some(t), dy),
             Some(
                 Target::AgentPage | Target::AgentInput | Target::AgentLink(_) | Target::AgentOption(..) | Target::AgentDiff(..) | Target::AgentCopy(_)
-                | Target::AgentCopyCode(..) | Target::AgentToggle(_),
+                | Target::AgentCopyCode(..) | Target::AgentToggle(_) | Target::AgentGroup(_),
             ) => self.agent_wheel(dy),
             Some(Target::TreeRow(_)) => {
                 self.tree_scroll = (self.tree_scroll - dy * 3.0 * 26.0).max(0.0);

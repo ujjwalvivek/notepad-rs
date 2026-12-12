@@ -99,7 +99,7 @@ impl App {
             self.gfx.text(&name, Font::UiStrong, Rect::new(x, 0.0, nw, HEADER_H), if ink { t.text } else { t.text_muted }, Align::Left);
             x += nw + 6.0;
             if doc.is_dirty() {
-                self.gfx.fill_round(Rect::new(x + 2.0, HEADER_H / 2.0 - 3.0, 6.0, 6.0), 3.0, if ink { t.text } else { t.text_muted });
+                self.gfx.fill(Rect::new(x + 2.0, HEADER_H / 2.0 - 3.0, 6.0, 6.0), if ink { t.text } else { t.text_muted });
                 x += dot_w;
             }
             // File count: the only hint that the hidden rail has more.
@@ -364,7 +364,7 @@ impl App {
         self.gfx.sketch_rect(card, t.border_strong, 1.0, 23);
         let mut tx = card.x + 13.0;
         if dirty {
-            self.gfx.fill_round(Rect::new(tx, card.y + 11.0, 6.0, 6.0), 3.0, t.text);
+            self.gfx.fill(Rect::new(tx, card.y + 11.0, 6.0, 6.0), t.text);
             tx += 14.0;
         }
         self.gfx.text(&name, Font::Ui, Rect::new(tx, card.y, card.right() - tx - 10.0, card.h), t.text, Align::Left);
@@ -532,7 +532,7 @@ impl App {
             if y + RAIL_ROW_H < top || y > top + list_h {
                 continue;
             }
-            let r = Rect::new(6.0, y, RAIL_W - 12.0, RAIL_ROW_H);
+            let r = Rect::new(14.0, y, RAIL_W - 28.0, RAIL_ROW_H);
             match *row {
                 Row::Pair(l, rt) => {
                     self.gfx.fill(r, t.active);
@@ -549,7 +549,7 @@ impl App {
                         }
                         let mut tx = hr.x + 10.0;
                         if doc.is_dirty() {
-                            self.gfx.fill_round(Rect::new(tx, hr.y + hr.h / 2.0 - 3.0, 6.0, 6.0), 3.0, if focused { t.text } else { t.text_muted });
+                            self.gfx.fill(Rect::new(tx, hr.y + hr.h / 2.0 - 3.0, 6.0, 6.0), if focused { t.text } else { t.text_muted });
                             tx += 11.0;
                         }
                         self.gfx.text(&doc.title(), Font::Ui, Rect::new(tx, hr.y, hr.right() - tx - 4.0, hr.h), if focused { t.text } else { t.text_muted }, Align::Left);
@@ -578,7 +578,7 @@ impl App {
                     self.gfx.icon(Icon::File, Rect::new(r.x + 10.0, r.y + 8.0, 14.0, 14.0), if active { t.text_muted } else { t.text_dim }, 1.0);
                     if doc.is_dirty() {
                         // Unsaved: a small accent badge on the file icon.
-                        self.gfx.fill_round(Rect::new(r.x + 20.0, r.y + 6.0, 6.0, 6.0), 3.0, t.accent);
+                        self.gfx.fill(Rect::new(r.x + 20.0, r.y + 6.0, 6.0, 6.0), t.accent);
                     }
                     let code = doc.path.as_ref().and_then(|p| self.tree_git.as_ref().and_then(|g| g.1.get(p).copied()));
                     let ink = code.map(|c| super::git_page::status_color(&t, c)).unwrap_or(ink);
@@ -613,7 +613,7 @@ impl App {
     fn paint_tree(&mut self, top: f32, height: f32) -> f32 {
         let t = self.theme.clone();
         let Some(tree) = self.folder.as_mut() else {
-            let r = Rect::new(6.0, top + 2.0, RAIL_W - 12.0, RAIL_ROW_H);
+            let r = Rect::new(14.0, top + 2.0, RAIL_W - 28.0, RAIL_ROW_H);
             let hot = self.mouse.map(|(x, y)| r.contains(x, y)).unwrap_or(false);
             if hot {
                 self.gfx.fill(r, t.hover);
@@ -662,7 +662,7 @@ impl App {
             if y + row_h < top || y > top + height {
                 continue;
             }
-            let r = Rect::new(6.0, y, RAIL_W - 12.0, row_h);
+            let r = Rect::new(14.0, y, RAIL_W - 28.0, row_h);
             let hot = self.hovered(r);
             let current = active_path.as_deref() == Some(row.path.as_path());
             if current {
@@ -690,9 +690,11 @@ impl App {
             let label_x = x + 22.0;
             self.gfx.text(&label, Font::Ui, Rect::new(label_x, r.y, r.right() - label_x - 90.0, r.h), color, Align::Left);
             if let Some(c) = code {
-                self.gfx.text(&c.to_string(), Font::Mono, Rect::new(r.right() - 22.0, r.y, 14.0, r.h), color, Align::Center);
+                let lb = Rect::new(r.right() - 22.0, r.y + (r.h - 16.0) / 2.0, 16.0, 16.0);
+                self.gfx.sketch_rect(lb, color.alpha(0.55), 1.0, 61 + k as u32);
+                self.gfx.text(&c.to_string(), Font::UiSmall, lb, color, Align::Center);
             } else if dirty_dir {
-                self.gfx.fill_round(Rect::new(r.right() - 17.0, r.y + r.h / 2.0 - 2.5, 5.0, 5.0), 2.5, t.git_modified.alpha(0.8));
+                self.gfx.fill(Rect::new(r.right() - 16.5, r.y + r.h / 2.0 - 2.5, 5.0, 5.0), t.git_modified.alpha(0.8));
             }
             if filtering {
                 let rel = row.path.parent().and_then(|p| p.strip_prefix(&root).ok()).map(|p| p.display().to_string()).unwrap_or_default();
