@@ -448,7 +448,7 @@ impl App {
                     | Target::AgentSwitch | Target::AgentOption(..) | Target::AgentAuth(_) | Target::AgentLink(_) | Target::AgentDiff(..)
                     | Target::AgentEdit(_) | Target::AgentKeep(_) | Target::AgentKeepAll | Target::AgentRevert(_) | Target::AgentReviewClose
                     | Target::AgentPopup(_) | Target::AgentChipRemove(_) | Target::AgentAttach | Target::AgentSlash | Target::AgentCommand(_)
-                    | Target::AgentCopy(_) | Target::AgentCopyCode(..) | Target::AgentToggle(_) | Target::AgentPicker(_) | Target::AgentThread(_) | Target::AgentThreadClose(_) | Target::AgentPast(_) | Target::AgentPastToggle | Target::AgentPastMore | Target::AgentThreadsMore
+                    | Target::AgentCopy(_) | Target::AgentCopyCode(..) | Target::AgentToggle(_) | Target::AgentPicker(_) | Target::AgentThread(_) | Target::AgentThreadClose(_) | Target::AgentPast(_) | Target::AgentPastToggle | Target::AgentPastMore | Target::AgentThreadsMore | Target::AgentPastDelete(_) | Target::AgentThreadDelete(_)
                     | Target::AgentMenuItem(_) | Target::AgentSelToggle | Target::AgentGroup(_) | Target::AgentCommandsToggle
             )
         {

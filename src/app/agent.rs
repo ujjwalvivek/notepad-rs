@@ -1313,6 +1313,18 @@ impl App {
                     }
                 }
             }
+            Target::AgentPastDelete(i) => {
+                if let Some(sid) = page.past_view.get(i).cloned() {
+                    delete_thread(&sid);
+                }
+            }
+            Target::AgentThreadDelete(i) => {
+                let sid = if i == usize::MAX { page.session.clone() } else { self.agent_bg.get(i).and_then(|p| p.session.clone()) };
+                if let Some(sid) = sid {
+                    delete_thread(&sid);
+                }
+                return self.agent_click(host, Target::AgentThreadClose(i), x, y, clicks, shift);
+            }
             Target::AgentThreadClose(i) => {
                 if i == usize::MAX {
                     // Closing the visible thread shows the next one.
@@ -1940,15 +1952,21 @@ impl App {
             self.gfx.text(&title, Font::Ui, Rect::new(x + 14.0, y, w - 14.0 - aw - 22.0, 24.0), if current { t.text } else { t.text_muted }, Align::Left);
             if hot {
                 let xr = Rect::new(row.right() - 22.0, row.y + 4.0, 16.0, 16.0);
-                let xh = self.hovered(xr);
+                let dr = Rect::new(xr.x - 20.0, xr.y, 16.0, 16.0);
+                let (xh, dh) = (self.hovered(xr), self.hovered(dr));
                 if xh {
                     self.gfx.fill(xr, t.hover);
                 }
+                if dh {
+                    self.gfx.fill(dr, t.hover);
+                }
                 self.gfx.icon(Icon::Close, xr.inset(4.0, 4.0), if xh { t.text } else { t.text_dim }, 1.0);
+                self.gfx.icon(Icon::Trash, dr.inset(2.0, 2.0), if dh { t.danger } else { t.text_dim }, 1.0);
                 if !current {
                     self.hits.push((row, Target::AgentThread(i)));
                 }
                 self.hits.push((xr, Target::AgentThreadClose(i)));
+                self.hits.push((dr, Target::AgentThreadDelete(i)));
             } else {
                 self.gfx.text(&agent, Font::UiSmall, Rect::new(x + w - aw, y, aw, 24.0), t.text_dim, Align::Right);
                 if !current {
@@ -1967,7 +1985,8 @@ impl App {
             Some(list) => list.iter().map(|(id, title, when)| (id.clone(), title.clone(), when.chars().take(10).collect())).collect(),
             None => past_threads(&page.name, &page.cwd).into_iter().map(|(id, title, when)| (id, title, ago(when))).collect(),
         };
-        let past: Vec<(String, String, String)> = past.into_iter().filter(|p| !open_ids.contains(&p.0)).collect();
+        let deleted = deleted_threads();
+        let past: Vec<(String, String, String)> = past.into_iter().filter(|p| !open_ids.contains(&p.0) && !deleted.contains(&p.0)).collect();
         page.past_view.clear();
         if !past.is_empty() {
             let head = Rect::new(r.x + 6.0, y - 2.0, r.w - 12.0, 22.0);
@@ -1989,9 +2008,20 @@ impl App {
                     let ww = self.gfx.measure(when, Font::UiSmall) + 6.0;
                     let title = if title.is_empty() { "Untitled thread" } else { title.as_str() };
                     self.gfx.text(title, Font::UiSmall, Rect::new(x, y, w - ww - 6.0, 22.0), if hot { t.text } else { t.text_muted }, Align::Left);
-                    self.gfx.text(when, Font::UiSmall, Rect::new(x + w - ww, y, ww, 22.0), t.text_dim, Align::Right);
                     page.past_view.push(id.clone());
                     self.hits.push((row, Target::AgentPast(k)));
+                    // Delete replaces the date while hovered.
+                    let dr = Rect::new(row.right() - 22.0, row.y + 3.0, 16.0, 16.0);
+                    self.hits.push((dr, Target::AgentPastDelete(k)));
+                    if hot {
+                        let dh = self.hovered(dr);
+                        if dh {
+                            self.gfx.fill(dr, t.hover);
+                        }
+                        self.gfx.icon(Icon::Trash, dr.inset(2.0, 2.0), if dh { t.danger } else { t.text_dim }, 1.0);
+                    } else {
+                        self.gfx.text(when, Font::UiSmall, Rect::new(x + w - ww, y, ww, 22.0), t.text_dim, Align::Right);
+                    }
                     y += 22.0;
                 }
                 if past.len() > self.agent_past_limit {
@@ -2667,6 +2697,27 @@ fn input_summary(v: &Value) -> String {
         s.push('…');
     }
     s
+}
+
+/// Threads deleted here. Agents have no "delete session" call, so the ones
+/// they list are hidden by id (their own history files are left alone).
+fn deleted_path() -> PathBuf {
+    super::session::app_dir().join("agent-threads-deleted.txt")
+}
+
+fn deleted_threads() -> std::collections::HashSet<String> {
+    std::fs::read_to_string(deleted_path()).unwrap_or_default().lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
+}
+
+fn delete_thread(sid: &str) {
+    forget_thread(sid);
+    let mut ids = deleted_threads();
+    if ids.insert(sid.to_string()) {
+        let mut v: Vec<String> = ids.into_iter().collect();
+        v.sort();
+        let _ = std::fs::create_dir_all(super::session::app_dir());
+        let _ = std::fs::write(deleted_path(), v.join("\n") + "\n");
+    }
 }
 
 fn threads_path() -> PathBuf {

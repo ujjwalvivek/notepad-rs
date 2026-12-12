@@ -95,7 +95,8 @@ when the page is closed, and frames from TUIs are drawn as crisp strokes.
   over the Agent Client Protocol. A composer with `@file` mentions and
   `/commands`, a session panel (activity, context use, plan, files
   changed), permission prompts, and Keep / Revert for every file the agent
-  wrote. Threads take their name from the agent or your first message;
+  wrote. Threads take their name from the agent or your first message, and
+  the trash icon on a thread (hover) deletes it from the lists;
   long thread and past-thread lists fold behind "N more" and the panel
   scrolls. Agents are command lines in `settings.ini`
   (`agent.claude = npx -y @agentclientprotocol/claude-agent-acp`,

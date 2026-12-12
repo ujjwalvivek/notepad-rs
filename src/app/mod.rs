@@ -165,6 +165,8 @@ pub enum Target {
     AgentPast(usize),
     AgentPastToggle,
     AgentPastMore,
+    AgentPastDelete(usize),
+    AgentThreadDelete(usize),
     AgentThreadsMore,
     AgentMenuItem(usize),
     AgentSelToggle,

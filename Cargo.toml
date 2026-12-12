@@ -1,6 +1,6 @@
 [package]
 name = "notepad-rs"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 description = "A mini Notepad++ that feels like a very lite Zed: native Win32 + Direct2D, instant start."
 license = "Apache-2.0"
