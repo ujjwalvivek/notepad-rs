@@ -251,6 +251,10 @@ impl App {
         } else if ed.lang.id == "log" && doc.path.is_some() {
             items.push(("follow".to_string(), StatusItem::Follow));
         }
+        let agent_chip = self.agent_chip();
+        if let Some((label, _)) = &agent_chip {
+            items.insert(0, (label.clone(), StatusItem::Agent));
+        }
         if let Some((_, branch)) = &doc.git_branch {
             // Leading room for the branch icon drawn in the chip.
             items.push((format!("     {branch}"), StatusItem::Branch));
@@ -267,7 +271,15 @@ impl App {
             self.gfx.fill(r, if hot { t.hover } else { t.editor_bg });
             self.gfx.sketch_rect(r, if hot { t.text_muted } else { t.border_strong }, 1.0, 41 + k as u32);
             let live = target == StatusItem::Follow && self.docs[self.active].follow;
-            let ink = if live { t.accent } else if hot || expanded { t.text_muted } else { t.text_dim };
+            let ink = if live {
+                t.accent
+            } else if target == StatusItem::Agent {
+                agent_chip.as_ref().map(|c| c.1).unwrap_or(t.text_dim)
+            } else if hot || expanded {
+                t.text_muted
+            } else {
+                t.text_dim
+            };
             self.gfx.text(&label, Font::UiSmall, r, ink, Align::Center);
             if target == StatusItem::Branch {
                 self.gfx.icon(Icon::Branch, Rect::new(r.x + 8.0, r.y + 5.0, 12.0, 12.0), ink, 1.0);
@@ -568,6 +580,8 @@ impl App {
                         // Unsaved: a small accent badge on the file icon.
                         self.gfx.fill_round(Rect::new(r.x + 20.0, r.y + 6.0, 6.0, 6.0), 3.0, t.accent);
                     }
+                    let code = doc.path.as_ref().and_then(|p| self.tree_git.as_ref().and_then(|g| g.1.get(p).copied()));
+                    let ink = code.map(|c| super::git_page::status_color(&t, c)).unwrap_or(ink);
                     self.gfx.text(&doc.title(), Font::Ui, Rect::new(r.x + 32.0, r.y, r.w - 118.0, r.h), ink, Align::Left);
                     let close = Rect::new(r.right() - 26.0, r.y + 5.0, 20.0, 20.0);
                     if hot {
@@ -664,12 +678,25 @@ impl App {
             };
             self.gfx.icon(icon, Rect::new(x, r.y + 6.0, 14.0, 14.0), if row.is_dir { t.text_muted } else { t.text_dim }, 1.0);
             let label = row.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let color = if current || hot { t.text } else { t.text_muted };
+            // Git: changed files carry their letter and tinted name;
+            // folders holding changes get a dot.
+            let code = self.tree_git.as_ref().and_then(|g| g.1.get(&row.path).copied());
+            let dirty_dir = row.is_dir && self.tree_git.as_ref().map(|g| g.2.contains(&row.path)).unwrap_or(false);
+            let color = match code {
+                Some(c) => super::git_page::status_color(&t, c),
+                None if current || hot => t.text,
+                None => t.text_muted,
+            };
             let label_x = x + 22.0;
             self.gfx.text(&label, Font::Ui, Rect::new(label_x, r.y, r.right() - label_x - 90.0, r.h), color, Align::Left);
+            if let Some(c) = code {
+                self.gfx.text(&c.to_string(), Font::Mono, Rect::new(r.right() - 22.0, r.y, 14.0, r.h), color, Align::Center);
+            } else if dirty_dir {
+                self.gfx.fill_round(Rect::new(r.right() - 17.0, r.y + r.h / 2.0 - 2.5, 5.0, 5.0), 2.5, t.git_modified.alpha(0.8));
+            }
             if filtering {
                 let rel = row.path.parent().and_then(|p| p.strip_prefix(&root).ok()).map(|p| p.display().to_string()).unwrap_or_default();
-                self.gfx.text(&rel, Font::UiSmall, Rect::new(r.right() - 96.0, r.y, 88.0, r.h), t.text_dim, Align::Right);
+                self.gfx.text(&rel, Font::UiSmall, Rect::new(r.right() - 116.0, r.y, 88.0, r.h), t.text_dim, Align::Right);
             }
             self.hits.push((r, Target::TreeRow(k)));
         }

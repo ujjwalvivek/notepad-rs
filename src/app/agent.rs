@@ -1,0 +1,1622 @@
+//! Agent page (Ctrl+Shift+A): a coding agent (Claude Code, opencode, any
+//! ACP agent) as a full page in place of the text, like the file picker.
+//!
+//! The agent edits through us (fs/read_text_file sees unsaved buffers,
+//! fs/write_text_file lands as an undoable edit and is saved), asks before
+//! risky tools (permission cards), and every file it wrote stays listed
+//! above the prompt with Keep / Revert until you decide.
+//!
+//! The session keeps running when the page is closed; the footer shows
+//! when it's working or needs you.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Value};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+
+use super::acp::{self, AgentMsg, Conn};
+use super::git::{self, DiffLine};
+use super::markdown::Cache;
+use super::*;
+use crate::gfx::{Align, Color, Font, Icon};
+use crate::platform::window::{Host, Mods};
+use crate::text::buffer::{EditKind, Selection};
+use crate::ui::input::InputKey;
+use crate::ui::textarea::TextArea;
+
+use super::folder::FolderTree;
+
+#[derive(Clone, PartialEq)]
+pub enum State {
+    Starting,
+    Ready,
+    Working,
+    NeedsAuth,
+    Failed(String),
+}
+
+enum Pend {
+    Init,
+    NewSession,
+    Prompt,
+    Auth,
+}
+
+/// A file the agent wrote this session.
+struct Edit {
+    path: PathBuf,
+    /// Text before the agent's first write (None: it created the file).
+    before: Option<String>,
+    after: String,
+    /// Some(true) kept, Some(false) reverted.
+    decided: Option<bool>,
+}
+
+#[derive(Default)]
+struct Md {
+    cache: Option<Cache>,
+    built: (usize, u32),
+    id: u64,
+}
+
+enum Item {
+    User { text: String, md: Md },
+    Agent { text: String, md: Md, msg: Option<String> },
+    Thought { text: String },
+    Tool { id: String, title: String, kind: String, status: String, locations: Vec<(PathBuf, Option<usize>)>, diffs: Vec<(PathBuf, Option<String>, String)>, output: String },
+    Plan(Vec<(String, String)>),
+    Permission { rpc: Value, title: String, options: Vec<(String, String, String)>, answer: Option<String> },
+    Notice { text: String, error: bool },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum PopKind {
+    Mention,
+    Command,
+}
+
+/// The `@file` / `/command` completion list above the composer.
+struct Popup {
+    kind: PopKind,
+    /// Where the token being completed starts.
+    start: usize,
+    /// (label, text to insert, detail)
+    items: Vec<(String, String, String)>,
+    sel: usize,
+    loading: bool,
+}
+
+struct Review {
+    title: String,
+    lines: Vec<DiffLine>,
+    scroll: f32,
+    /// Index into `edits` when this is an applied edit (Keep / Revert).
+    edit: Option<usize>,
+}
+
+pub struct AgentPage {
+    pub name: String,
+    cmd: String,
+    /// Connection generation (stale messages are dropped).
+    gen: u64,
+    conn: Option<Conn>,
+    pub state: State,
+    session: Option<String>,
+    pub cwd: PathBuf,
+    pending: HashMap<u64, Pend>,
+    items: Vec<Item>,
+    input: TextArea,
+    popup: Option<Popup>,
+    history: Vec<String>,
+    hist: Option<usize>,
+    /// File index of the agent's folder (for @ mentions), built on demand.
+    files: Option<FolderTree>,
+    commands: Vec<(String, String)>,
+    started: std::time::Instant,
+    turns: usize,
+    /// Context usage: (used, size, cost).
+    usage: Option<(u64, u64, Option<String>)>,
+    scroll: f32,
+    stick: bool,
+    include_file: bool,
+    edits: Vec<Edit>,
+    review: Option<Review>,
+    auth: Vec<(String, String, Option<String>)>,
+    md_seq: u64,
+    /// Clickable things from the last frame (links, locations).
+    links: Vec<String>,
+}
+
+pub fn agent_title(name: &str) -> String {
+    match name {
+        "claude" => "Claude Code".into(),
+        "opencode" => "opencode".into(),
+        n => n.to_string(),
+    }
+}
+
+fn text_of(content: &Value) -> Option<&str> {
+    (content["type"] == "text").then(|| content["text"].as_str()).flatten()
+}
+
+impl AgentPage {
+    fn push(&mut self, item: Item) {
+        self.items.push(item);
+        self.stick = true;
+    }
+
+    fn notice(&mut self, text: impl Into<String>, error: bool) {
+        self.push(Item::Notice { text: text.into(), error });
+    }
+
+    fn md(&mut self) -> Md {
+        self.md_seq += 1;
+        Md { cache: None, built: (usize::MAX, 0), id: (1 << 48) + self.md_seq }
+    }
+
+    fn answer_pending_permissions(&mut self) {
+        for item in &mut self.items {
+            if let Item::Permission { rpc, answer, .. } = item {
+                if answer.is_none() {
+                    if let Some(c) = &self.conn {
+                        c.respond(rpc, json!({ "outcome": { "outcome": "cancelled" } }));
+                    }
+                    *answer = Some("cancelled".into());
+                }
+            }
+        }
+    }
+
+    pub fn needs_you(&self) -> bool {
+        self.items.iter().any(|i| matches!(i, Item::Permission { answer: None, .. }))
+    }
+
+    fn apply_update(&mut self, u: &Value) {
+        let kind = u["sessionUpdate"].as_str().unwrap_or("");
+        match kind {
+            "agent_message_chunk" | "user_message_chunk" => {
+                let Some(text) = text_of(&u["content"]) else { return };
+                let msg = u["messageId"].as_str().map(str::to_string);
+                let user = kind == "user_message_chunk";
+                match self.items.last_mut() {
+                    Some(Item::Agent { text: t, msg: m, .. }) if !user && (msg.is_none() || *m == msg) => t.push_str(text),
+                    Some(Item::User { text: t, .. }) if user => t.push_str(text),
+                    _ => {
+                        let md = self.md();
+                        if user {
+                            self.push(Item::User { text: text.to_string(), md });
+                        } else {
+                            self.push(Item::Agent { text: text.to_string(), md, msg });
+                        }
+                    }
+                }
+                self.stick = true;
+            }
+            "agent_thought_chunk" => {
+                let Some(text) = text_of(&u["content"]) else { return };
+                match self.items.last_mut() {
+                    Some(Item::Thought { text: t }) => t.push_str(text),
+                    _ => self.push(Item::Thought { text: text.to_string() }),
+                }
+            }
+            "tool_call" | "tool_call_update" => {
+                let id = u["toolCallId"].as_str().unwrap_or("").to_string();
+                let pos = self.items.iter().position(|i| matches!(i, Item::Tool { id: tid, .. } if *tid == id));
+                let idx = match pos {
+                    Some(p) => p,
+                    None => {
+                        self.push(Item::Tool {
+                            id: id.clone(),
+                            title: String::new(),
+                            kind: "other".into(),
+                            status: "pending".into(),
+                            locations: Vec::new(),
+                            diffs: Vec::new(),
+                            output: String::new(),
+                        });
+                        self.items.len() - 1
+                    }
+                };
+                if let Item::Tool { title, kind, status, locations, diffs, output, .. } = &mut self.items[idx] {
+                    if let Some(t) = u["title"].as_str() {
+                        *title = t.to_string();
+                    }
+                    if let Some(k) = u["kind"].as_str() {
+                        *kind = k.to_string();
+                    }
+                    if let Some(s) = u["status"].as_str() {
+                        *status = s.to_string();
+                    }
+                    if let Some(locs) = u["locations"].as_array() {
+                        *locations = locs
+                            .iter()
+                            .filter_map(|l| Some((PathBuf::from(l["path"].as_str()?), l["line"].as_u64().map(|n| n as usize))))
+                            .collect();
+                    }
+                    if let Some(content) = u["content"].as_array() {
+                        diffs.clear();
+                        output.clear();
+                        for c in content {
+                            match c["type"].as_str() {
+                                Some("diff") => {
+                                    if let (Some(p), Some(new)) = (c["path"].as_str(), c["newText"].as_str()) {
+                                        diffs.push((PathBuf::from(p), c["oldText"].as_str().map(str::to_string), new.to_string()));
+                                    }
+                                }
+                                Some("content") => {
+                                    if let Some(t) = text_of(&c["content"]) {
+                                        output.push_str(t);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        if output.len() > 4000 {
+                            let cut = output.char_indices().nth(4000).map(|(i, _)| i).unwrap_or(output.len());
+                            output.truncate(cut);
+                        }
+                    }
+                }
+            }
+            "available_commands_update" => {
+                self.commands = u["availableCommands"]
+                    .as_array()
+                    .map(|a| a.iter().map(|c| (c["name"].as_str().unwrap_or("").to_string(), c["description"].as_str().unwrap_or("").to_string())).collect())
+                    .unwrap_or_default();
+            }
+            "usage_update" => {
+                let cost = match &u["cost"] {
+                    Value::Number(n) => n.as_f64().map(|c| format!("${c:.2}")),
+                    Value::Object(o) => o.get("amount").and_then(|a| a.as_f64()).map(|a| {
+                        let cur = o.get("currency").and_then(|c| c.as_str()).unwrap_or("USD");
+                        if cur == "USD" { format!("${a:.2}") } else { format!("{a:.2} {cur}") }
+                    }),
+                    _ => None,
+                };
+                if let (Some(used), Some(size)) = (u["used"].as_u64(), u["size"].as_u64()) {
+                    self.usage = Some((used, size, cost));
+                }
+            }
+            "plan" => {
+                let entries: Vec<(String, String)> = u["entries"]
+                    .as_array()
+                    .map(|a| a.iter().map(|e| (e["content"].as_str().unwrap_or("").to_string(), e["status"].as_str().unwrap_or("pending").to_string())).collect())
+                    .unwrap_or_default();
+                match self.items.iter_mut().rev().find_map(|i| if let Item::Plan(p) = i { Some(p) } else { None }) {
+                    Some(p) => *p = entries,
+                    None => self.push(Item::Plan(entries)),
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl App {
+    /// Toggle the agent page; the first time, start the default agent.
+    pub(super) fn open_agent(&mut self) {
+        if self.agent.is_none() {
+            let (name, cmd) = self.settings.agents.first().cloned().unwrap_or_else(|| ("claude".into(), String::new()));
+            self.start_agent(name, cmd);
+        }
+        self.agent_open = true;
+        self.focus = Focus::Agent;
+        self.picker = None;
+        self.git = None;
+        self.close_bar();
+        self.menu = None;
+        self.rail_open = false;
+    }
+
+    pub(super) fn close_agent(&mut self) {
+        self.agent_open = false;
+        if self.focus == Focus::Agent {
+            self.focus = Focus::Editor;
+        }
+    }
+
+    /// Where the agent works: the repository, else the open folder, else
+    /// the current file's folder.
+    fn agent_cwd(&self) -> PathBuf {
+        let p = self.doc().path.clone();
+        p.as_deref()
+            .and_then(git::find_repo)
+            .or_else(|| self.folder.as_ref().map(|f| f.root.clone()))
+            .or_else(|| p.as_ref().and_then(|p| p.parent().map(Path::to_path_buf)))
+            .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("C:\\"))
+    }
+
+    fn start_agent(&mut self, name: String, cmd: String) {
+        let cwd = self.agent_cwd();
+        self.agent_gen += 1;
+        let gen = self.agent_gen;
+        let mut page = AgentPage {
+            name: name.clone(),
+            cmd: cmd.clone(),
+            gen,
+            conn: None,
+            state: State::Starting,
+            session: None,
+            cwd: cwd.clone(),
+            pending: HashMap::new(),
+            items: Vec::new(),
+            input: TextArea::new("Ask anything, @ to mention a file, / for commands"),
+            popup: None,
+            history: self.agent.as_ref().map(|a| a.history.clone()).unwrap_or_default(),
+            hist: None,
+            files: None,
+            commands: Vec::new(),
+            started: std::time::Instant::now(),
+            turns: 0,
+            usage: None,
+            scroll: 0.0,
+            stick: true,
+            include_file: true,
+            edits: Vec::new(),
+            review: None,
+            auth: Vec::new(),
+            md_seq: 0,
+            links: Vec::new(),
+        };
+        match Conn::spawn(&cmd, &cwd, gen, self.bg_tx.clone(), self.waker) {
+            Ok(mut conn) => {
+                let id = conn.request(
+                    "initialize",
+                    json!({
+                        "protocolVersion": 1,
+                        "clientCapabilities": { "fs": { "readTextFile": true, "writeTextFile": true }, "terminal": false },
+                        "clientInfo": { "name": "notepad-rs", "title": "notepad-rs", "version": env!("CARGO_PKG_VERSION") }
+                    }),
+                );
+                page.pending.insert(id, Pend::Init);
+                page.conn = Some(conn);
+                page.notice(format!("Starting {} in {}", agent_title(&name), cwd.display()), false);
+            }
+            Err(e) => {
+                page.state = State::Failed(e.clone());
+                page.notice(e, true);
+            }
+        }
+        self.agent = Some(page);
+    }
+
+    /// A message from the agent process.
+    pub(super) fn agent_msg(&mut self, msg: AgentMsg) {
+        let Some(mut page) = self.agent.take() else { return };
+        let gen = match &msg {
+            AgentMsg::Message(g, _) | AgentMsg::Exited(g, _) => *g,
+        };
+        if gen != page.gen {
+            self.agent = Some(page);
+            return;
+        }
+        match msg {
+            AgentMsg::Exited(_, err) => {
+                page.conn = None;
+                if !matches!(page.state, State::Failed(_)) {
+                    let why = if err.trim().is_empty() { "The agent exited".to_string() } else { format!("The agent exited:\n{err}") };
+                    page.state = State::Failed(why.clone());
+                    page.notice(why, true);
+                }
+            }
+            AgentMsg::Message(_, v) => {
+                if let Some(method) = v["method"].as_str() {
+                    let params = &v["params"];
+                    match v.get("id") {
+                        Some(id) if !id.is_null() => self.agent_request(&mut page, id.clone(), method, params),
+                        _ => {
+                            if method == "session/update" {
+                                page.apply_update(&params["update"]);
+                            }
+                        }
+                    }
+                } else if let Some(id) = v["id"].as_u64() {
+                    let error = v.get("error").filter(|e| !e.is_null());
+                    match page.pending.remove(&id) {
+                        Some(Pend::Init) => match error {
+                            Some(e) => {
+                                let m = e["message"].as_str().unwrap_or("initialize failed").to_string();
+                                page.state = State::Failed(m.clone());
+                                page.notice(m, true);
+                            }
+                            None => {
+                                page.auth = v["result"]["authMethods"]
+                                    .as_array()
+                                    .map(|a| {
+                                        a.iter()
+                                            .map(|m| {
+                                                let hint = (m["type"] == "terminal").then(|| {
+                                                    let args: Vec<&str> = m["args"].as_array().map(|x| x.iter().filter_map(|s| s.as_str()).collect()).unwrap_or_default();
+                                                    args.join(" ")
+                                                });
+                                                (m["id"].as_str().unwrap_or("").to_string(), m["name"].as_str().unwrap_or("").to_string(), hint)
+                                            })
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                self.agent_new_session(&mut page);
+                            }
+                        },
+                        Some(Pend::NewSession) => match error {
+                            Some(e) if e["code"].as_i64() == Some(-32000) => {
+                                page.state = State::NeedsAuth;
+                                page.notice("The agent needs you to sign in. Pick a method below.", true);
+                            }
+                            Some(e) => {
+                                let m = e["message"].as_str().unwrap_or("session/new failed").to_string();
+                                page.state = State::Failed(m.clone());
+                                page.notice(m, true);
+                            }
+                            None => {
+                                page.session = v["result"]["sessionId"].as_str().map(str::to_string);
+                                page.state = State::Ready;
+                                page.notice(format!("{} is ready", agent_title(&page.name)), false);
+                            }
+                        },
+                        Some(Pend::Auth) => match error {
+                            Some(e) => page.notice(e["message"].as_str().unwrap_or("Sign-in failed").to_string(), true),
+                            None => self.agent_new_session(&mut page),
+                        },
+                        Some(Pend::Prompt) => {
+                            page.state = State::Ready;
+                            match error {
+                                Some(e) => page.notice(e["message"].as_str().unwrap_or("The turn failed").to_string(), true),
+                                None => match v["result"]["stopReason"].as_str().unwrap_or("end_turn") {
+                                    "end_turn" => {}
+                                    "cancelled" => page.notice("Stopped", false),
+                                    "max_tokens" => page.notice("Stopped: the reply hit its length limit", true),
+                                    "max_turn_requests" => page.notice("Stopped: too many steps in one turn", true),
+                                    "refusal" => page.notice("The agent declined to continue", true),
+                                    other => page.notice(format!("Stopped ({other})"), false),
+                                },
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+        self.agent = Some(page);
+    }
+
+    fn agent_new_session(&mut self, page: &mut AgentPage) {
+        let cwd = page.cwd.to_string_lossy().into_owned();
+        if let Some(c) = &mut page.conn {
+            let id = c.request("session/new", json!({ "cwd": cwd, "mcpServers": [] }));
+            page.pending.insert(id, Pend::NewSession);
+        }
+    }
+
+    /// Requests the agent makes of us (files, permissions).
+    fn agent_request(&mut self, page: &mut AgentPage, id: Value, method: &str, params: &Value) {
+        let Some(conn) = page.conn.as_ref() else { return };
+        match method {
+            "fs/read_text_file" => {
+                let path = PathBuf::from(params["path"].as_str().unwrap_or(""));
+                // Open documents answer with their unsaved text.
+                let text = match self.docs.iter().find(|d| d.path.as_deref().map(|p| same_file(p, &path)).unwrap_or(false)) {
+                    Some(d) => Ok(d.editor.buffer.rope.to_string()),
+                    None => std::fs::read(&path).map(|b| crate::text::encoding::decode(b).0).map_err(|e| e.to_string()),
+                };
+                match text {
+                    Ok(text) => {
+                        let line = params["line"].as_u64().map(|n| n.max(1) as usize);
+                        let limit = params["limit"].as_u64().map(|n| n as usize);
+                        let content = if line.is_some() || limit.is_some() {
+                            let skip = line.unwrap_or(1) - 1;
+                            let lines: Vec<&str> = text.split_inclusive('\n').skip(skip).take(limit.unwrap_or(usize::MAX)).collect();
+                            lines.concat()
+                        } else {
+                            text
+                        };
+                        conn.respond(&id, json!({ "content": content }));
+                    }
+                    Err(e) => conn.respond_error(&id, -32002, &format!("{}: {e}", path.display())),
+                }
+            }
+            "fs/write_text_file" => {
+                let path = PathBuf::from(params["path"].as_str().unwrap_or(""));
+                let content = params["content"].as_str().unwrap_or("").to_string();
+                match self.agent_write(&path, &content) {
+                    Ok(before) => {
+                        self.tree_git_stale = true;
+                        match page.edits.iter_mut().find(|e| same_file(&e.path, &path)) {
+                            Some(e) => {
+                                e.after = content;
+                                e.decided = None;
+                            }
+                            None => page.edits.push(Edit { path, before, after: content, decided: None }),
+                        }
+                        conn.respond(&id, json!({}));
+                    }
+                    Err(e) => conn.respond_error(&id, -32603, &e),
+                }
+            }
+            "session/request_permission" => {
+                let tc = &params["toolCall"];
+                let mut title = tc["title"].as_str().unwrap_or("").to_string();
+                if title.is_empty() {
+                    // Fall back to the tool call we already know.
+                    let tid = tc["toolCallId"].as_str().unwrap_or("");
+                    title = page
+                        .items
+                        .iter()
+                        .find_map(|i| if let Item::Tool { id, title, .. } = i { (id == tid).then(|| title.clone()) } else { None })
+                        .unwrap_or_else(|| "this action".into());
+                }
+                if tc.get("toolCallId").is_some() {
+                    page.apply_update(&json!({ "sessionUpdate": "tool_call_update", "toolCallId": tc["toolCallId"], "title": tc["title"], "kind": tc["kind"], "content": tc["content"], "locations": tc["locations"] }));
+                }
+                let options = params["options"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .map(|o| (o["optionId"].as_str().unwrap_or("").to_string(), o["name"].as_str().unwrap_or("").to_string(), o["kind"].as_str().unwrap_or("").to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                page.push(Item::Permission { rpc: id, title, options, answer: None });
+            }
+            _ => conn.respond_error(&id, -32601, &format!("Method not found: {method}")),
+        }
+    }
+
+    /// Write for the agent: open documents get one undoable edit and are
+    /// saved (their encoding / line endings kept); others are written
+    /// directly. Returns the previous text (None for a new file).
+    fn agent_write(&mut self, path: &Path, content: &str) -> Result<Option<String>, String> {
+        if let Some(i) = self.docs.iter().position(|d| d.path.as_deref().map(|p| same_file(p, path)).unwrap_or(false)) {
+            let d = &mut self.docs[i];
+            let before = d.editor.buffer.rope.to_string();
+            let len = d.editor.buffer.len_chars();
+            let caret = d.editor.primary_sel().head.min(content.chars().count());
+            d.editor.apply(vec![(0..len, content.to_string())], vec![Selection::caret(caret)], EditKind::Other);
+            d.save_to(path).map_err(|e| e.to_string())?;
+            return Ok(Some(before));
+        }
+        let (before, enc, eol) = match std::fs::read(path) {
+            Ok(bytes) => {
+                let (t, e, l) = crate::text::encoding::decode(bytes);
+                (Some(t), e, l)
+            }
+            Err(_) => (None, crate::text::encoding::Encoding::Utf8, crate::text::encoding::Eol::platform()),
+        };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        std::fs::write(path, crate::text::encoding::encode(content, enc, eol)).map_err(|e| e.to_string())?;
+        if let Some(tree) = &mut self.folder {
+            tree.refresh();
+        }
+        Ok(before)
+    }
+
+    fn agent_send(&mut self) {
+        let Some(mut page) = self.agent.take() else { return };
+        let text = page.input.text();
+        if text.trim().is_empty() {
+            self.agent = Some(page);
+            return;
+        }
+        if page.state != State::Ready {
+            page.notice(
+                match page.state {
+                    State::Working => "Still working on the last message (Esc to stop)",
+                    State::Starting => "Still starting…",
+                    _ => "The agent isn't ready",
+                },
+                true,
+            );
+            self.agent = Some(page);
+            return;
+        }
+        let mut blocks = vec![json!({ "type": "text", "text": text })];
+        let mut attached: Vec<PathBuf> = mentions(&text, &page.cwd).into_iter().map(|(_, p)| p).collect();
+        if page.include_file {
+            if let Some(p) = self.doc().path.clone() {
+                attached.push(p);
+            }
+        }
+        attached.dedup();
+        for p in &attached {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            blocks.push(json!({ "type": "resource_link", "uri": acp::file_uri(p), "name": name }));
+        }
+        if let (Some(c), Some(sid)) = (&mut page.conn, page.session.clone()) {
+            let id = c.request("session/prompt", json!({ "sessionId": sid, "prompt": blocks }));
+            page.pending.insert(id, Pend::Prompt);
+            let md = page.md();
+            if page.history.last() != Some(&text) {
+                page.history.push(text.clone());
+            }
+            page.hist = None;
+            page.push(Item::User { text, md });
+            page.state = State::Working;
+            page.turns += 1;
+            page.popup = None;
+            page.input.set("");
+        }
+        self.agent = Some(page);
+    }
+
+    fn agent_stop(&mut self) {
+        let Some(page) = &mut self.agent else { return };
+        if page.state == State::Working {
+            if let (Some(c), Some(sid)) = (&page.conn, &page.session) {
+                c.notify("session/cancel", json!({ "sessionId": sid }));
+            }
+            page.answer_pending_permissions();
+        }
+    }
+
+    pub(super) fn agent_key(&mut self, host: &mut Host, k: VIRTUAL_KEY, mods: Mods) -> bool {
+        let hwnd = self.hwnd;
+        let Some(page) = &mut self.agent else { return false };
+        if page.review.is_some() {
+            if k == VK_ESCAPE {
+                page.review = None;
+            }
+            return true;
+        }
+        // Completion list first.
+        if let Some(pop) = &mut page.popup {
+            let n = pop.items.len();
+            match k {
+                VK_UP => {
+                    pop.sel = pop.sel.saturating_sub(1);
+                    return true;
+                }
+                VK_DOWN => {
+                    pop.sel = (pop.sel + 1).min(n.saturating_sub(1));
+                    return true;
+                }
+                VK_RETURN | VK_TAB if n > 0 => {
+                    let i = pop.sel;
+                    self.agent_accept(i);
+                    self.bump_caret(host);
+                    return true;
+                }
+                VK_ESCAPE => {
+                    page.popup = None;
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        match k {
+            VK_RETURN if mods.shift => page.input.insert("\n"),
+            VK_RETURN => {
+                self.agent_send();
+                self.bump_caret(host);
+                return true;
+            }
+            VK_ESCAPE if page.state == State::Working => {
+                self.agent_stop();
+                return true;
+            }
+            VK_ESCAPE => {
+                self.close_agent();
+                return true;
+            }
+            _ => match page.input.key(hwnd, k.0, mods) {
+                // Up / Down past the edges: earlier prompts.
+                InputKey::Ignored if matches!(k, VK_UP | VK_DOWN) && (page.input.is_empty() || page.hist.is_some()) => {
+                    let n = page.history.len();
+                    if n > 0 {
+                        page.hist = match (k, page.hist) {
+                            (VK_UP, None) => Some(n - 1),
+                            (VK_UP, Some(h)) => Some(h.saturating_sub(1)),
+                            (_, Some(h)) if h + 1 < n => Some(h + 1),
+                            _ => None,
+                        };
+                        let text = page.hist.map(|h| page.history[h].clone()).unwrap_or_default();
+                        page.input.set(&text);
+                    }
+                }
+                InputKey::Ignored if !matches!(k, VK_UP | VK_DOWN) => return false,
+                _ => {}
+            },
+        }
+        self.agent_refresh_popup();
+        self.bump_caret(host);
+        true
+    }
+
+    pub(super) fn agent_char(&mut self, c: char) {
+        if let Some(page) = &mut self.agent {
+            page.input.char(c);
+            page.hist = None;
+        }
+        self.agent_refresh_popup();
+    }
+
+    /// Open / update / close the completion list for the word at the caret.
+    pub(super) fn agent_refresh_popup(&mut self) {
+        let open: Vec<PathBuf> = self.docs.iter().filter_map(|d| d.path.clone()).collect();
+        let Some(page) = &mut self.agent else { return };
+        let (start, tok) = page.input.token_before_cursor();
+        if let Some(q) = tok.strip_prefix('@') {
+            let cwd = page.cwd.clone();
+            let rel = |p: &Path| p.strip_prefix(&cwd).ok().map(|r| r.to_string_lossy().replace('\\', "/"));
+            let mut items: Vec<(String, String, String)> = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            // Open files first.
+            for p in &open {
+                if let Some(r) = rel(p) {
+                    if (q.is_empty() || fuzzy_score(q, &r).is_some()) && seen.insert(r.clone()) {
+                        items.push((r.clone(), format!("@{r} "), "open".into()));
+                    }
+                }
+            }
+            let files = page.files.get_or_insert_with(|| FolderTree::new(cwd.clone()));
+            let rows = files.filter(if q.is_empty() { "." } else { q }).map(|r| r.to_vec());
+            let loading = rows.is_none();
+            for row in rows.unwrap_or_default() {
+                if items.len() >= 9 {
+                    break;
+                }
+                if let Some(r) = rel(&row.path) {
+                    if seen.insert(r.clone()) {
+                        items.push((r.clone(), format!("@{r} "), String::new()));
+                    }
+                }
+            }
+            items.truncate(9);
+            let sel = page.popup.as_ref().filter(|p| p.kind == PopKind::Mention && p.start == start).map(|p| p.sel).unwrap_or(0);
+            page.popup = Some(Popup { kind: PopKind::Mention, start, sel: sel.min(items.len().saturating_sub(1)), items, loading });
+        } else if start == 0 && tok.starts_with('/') && !page.commands.is_empty() {
+            let q = &tok[1..];
+            let mut scored: Vec<(i32, usize)> =
+                page.commands.iter().enumerate().filter_map(|(i, (n, _))| if q.is_empty() { Some((0, i)) } else { fuzzy_score(q, n).map(|s| (s, i)) }).collect();
+            scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            let items: Vec<(String, String, String)> =
+                scored.into_iter().take(9).map(|(_, i)| (format!("/{}", page.commands[i].0), format!("/{} ", page.commands[i].0), page.commands[i].1.clone())).collect();
+            let sel = page.popup.as_ref().filter(|p| p.kind == PopKind::Command).map(|p| p.sel).unwrap_or(0);
+            page.popup = if items.is_empty() { None } else { Some(Popup { kind: PopKind::Command, start, sel: sel.min(items.len() - 1), items, loading: false }) };
+        } else {
+            page.popup = None;
+        }
+    }
+
+    /// While the mention index builds, keep polling it.
+    pub(super) fn agent_popup_loading(&self) -> bool {
+        self.agent.as_ref().and_then(|a| a.popup.as_ref()).map(|p| p.loading).unwrap_or(false)
+    }
+
+    fn agent_accept(&mut self, i: usize) {
+        let Some(page) = &mut self.agent else { return };
+        let Some(pop) = page.popup.take() else { return };
+        if let Some((_, insert, _)) = pop.items.get(i) {
+            page.input.replace_before_cursor(pop.start, insert);
+        }
+    }
+
+    pub(super) fn agent_wheel(&mut self, dy: f32) {
+        let Some(page) = &mut self.agent else { return };
+        match &mut page.review {
+            Some(r) => r.scroll = (r.scroll - dy * 3.0 * self.gfx.line_h).max(0.0),
+            None => {
+                page.scroll = (page.scroll - dy * 60.0).max(0.0);
+                page.stick = false;
+            }
+        }
+    }
+
+    pub(super) fn agent_click(&mut self, host: &mut Host, target: Target, x: f32, y: f32, clicks: u32, shift: bool) {
+        let Some(page) = &mut self.agent else { return };
+        match target {
+            Target::AgentInput => {
+                page.input.click(x, y, shift, clicks);
+                page.popup = None;
+            }
+            Target::AgentPopup(i) => self.agent_accept(i),
+            Target::AgentChipRemove(i) => {
+                let tokens = mentions(&page.input.text(), &page.cwd);
+                if let Some((tok, _)) = tokens.get(i) {
+                    page.input.remove_text(tok);
+                }
+            }
+            Target::AgentAttach => {
+                let (_, tok) = page.input.token_before_cursor();
+                if !tok.is_empty() {
+                    page.input.insert(" ");
+                }
+                page.input.insert("@");
+                self.agent_refresh_popup();
+            }
+            Target::AgentSlash => {
+                if page.input.is_empty() {
+                    page.input.insert("/");
+                    self.agent_refresh_popup();
+                }
+            }
+            Target::AgentCommand(i) => {
+                if let Some((name, _)) = page.commands.get(i).cloned() {
+                    page.input.set(&format!("/{name} "));
+                    page.popup = None;
+                }
+            }
+            Target::AgentSend => {
+                if page.state == State::Working {
+                    self.agent_stop();
+                } else {
+                    self.agent_send();
+                }
+            }
+            Target::AgentContext => page.include_file = !page.include_file,
+            Target::AgentClose => self.close_agent(),
+            Target::AgentNew => {
+                let (name, cmd) = (page.name.clone(), page.cmd.clone());
+                self.agent = None;
+                self.start_agent(name, cmd);
+            }
+            Target::AgentSwitch => {
+                // Next configured agent, fresh thread.
+                let agents = self.settings.agents.clone();
+                let i = agents.iter().position(|(n, _)| *n == page.name).map(|i| (i + 1) % agents.len().max(1)).unwrap_or(0);
+                if let Some((name, cmd)) = agents.get(i).cloned() {
+                    self.agent = None;
+                    self.start_agent(name, cmd);
+                }
+            }
+            Target::AgentOption(item, k) => {
+                if let Some(Item::Permission { rpc, options, answer, .. }) = page.items.get_mut(item) {
+                    if answer.is_none() {
+                        if let Some((oid, name, _)) = options.get(k) {
+                            if let Some(c) = &page.conn {
+                                c.respond(rpc, json!({ "outcome": { "outcome": "selected", "optionId": oid } }));
+                            }
+                            *answer = Some(name.clone());
+                        }
+                    }
+                }
+            }
+            Target::AgentAuth(k) => {
+                if let Some((id, _, hint)) = page.auth.get(k).cloned() {
+                    match hint {
+                        Some(cmd) => page.notice(format!("Sign in from a terminal: {cmd}  — then start a new thread."), false),
+                        None => {
+                            if let Some(c) = &mut page.conn {
+                                let rid = c.request("authenticate", json!({ "methodId": id }));
+                                page.pending.insert(rid, Pend::Auth);
+                            }
+                        }
+                    }
+                }
+            }
+            Target::AgentLink(k) => {
+                if let Some(url) = page.links.get(k).cloned() {
+                    if let Some(rest) = url.strip_prefix("open:") {
+                        let p = PathBuf::from(rest);
+                        self.close_agent();
+                        self.open_target(&p);
+                    } else {
+                        self.close_agent();
+                        self.open_link(&url);
+                    }
+                }
+            }
+            Target::AgentDiff(item, k) => {
+                if let Some(Item::Tool { diffs, .. }) = page.items.get(item) {
+                    if let Some((p, old, new)) = diffs.get(k) {
+                        let lines = git::text_diff(old.as_deref().unwrap_or(""), new);
+                        let edit = page.edits.iter().position(|e| same_file(&e.path, p));
+                        page.review = Some(Review { title: p.display().to_string(), lines, scroll: 0.0, edit });
+                    }
+                }
+            }
+            Target::AgentEdit(k) => {
+                if let Some(e) = page.edits.get(k) {
+                    let lines = git::text_diff(e.before.as_deref().unwrap_or(""), &e.after);
+                    page.review = Some(Review { title: e.path.display().to_string(), lines, scroll: 0.0, edit: Some(k) });
+                }
+            }
+            Target::AgentKeep(k) => {
+                if let Some(e) = page.edits.get_mut(k) {
+                    e.decided = Some(true);
+                }
+                page.review = None;
+            }
+            Target::AgentKeepAll => {
+                for e in &mut page.edits {
+                    e.decided.get_or_insert(true);
+                }
+            }
+            Target::AgentRevert(k) => {
+                let Some(e) = page.edits.get(k) else { return };
+                let (path, before) = (e.path.clone(), e.before.clone());
+                page.review = None;
+                let result = match &before {
+                    Some(text) => self.agent_write(&path, text).map(|_| ()),
+                    None => {
+                        // It created the file: revert = remove it (closing its tab).
+                        if let Some(i) = self.docs.iter().position(|d| d.path.as_deref().map(|p| same_file(p, &path)).unwrap_or(false)) {
+                            self.docs[i].editor.buffer.mark_saved();
+                            self.close_tab(host, i);
+                        }
+                        std::fs::remove_file(&path).map_err(|e| e.to_string())
+                    }
+                };
+                let page = self.agent.as_mut().unwrap();
+                match result {
+                    Ok(()) => {
+                        if let Some(e) = page.edits.get_mut(k) {
+                            e.decided = Some(false);
+                        }
+                    }
+                    Err(err) => page.notice(format!("Couldn't revert {}: {err}", path.display()), true),
+                }
+            }
+            Target::AgentReviewClose => page.review = None,
+            _ => {}
+        }
+        host.invalidate();
+    }
+
+    // ------------------------------------------------------------ paint
+
+    pub(super) fn paint_agent(&mut self, area: Rect) {
+        let Some(mut page) = self.agent.take() else { return };
+        let t = self.theme.clone();
+        let (focused, caret) = (self.focused && self.focus == Focus::Agent, self.caret_on);
+        self.gfx.fill(Rect::new(area.x, 0.0, area.w, self.size.1), t.editor_bg);
+        self.hits.push((area, Target::AgentPage));
+        page.links.clear();
+        let x0 = area.x + 24.0;
+        let w = area.w - 48.0;
+        let y = area.y + 8.0;
+
+        // --- header: title, agent chip, state, actions
+        let tw = self.gfx.measure("Agent", Font::UiStrong) + 40.0;
+        let tr = Rect::new(x0, y, tw, 26.0);
+        self.gfx.sketch_rect(tr, t.accent.alpha(0.6), 1.0, 91);
+        self.gfx.icon(Icon::Spark, Rect::new(tr.x + 9.0, tr.y + 6.0, 14.0, 14.0), t.accent, 1.0);
+        self.gfx.text("Agent", Font::UiStrong, Rect::new(tr.x + 28.0, tr.y, tw - 30.0, 26.0), t.text, Align::Left);
+        let title = agent_title(&page.name);
+        let aw = self.gfx.measure(&title, Font::Ui) + 36.0;
+        let ar = Rect::new(tr.right() + 10.0, y, aw, 26.0);
+        let hot = self.hovered(ar);
+        self.gfx.fill(ar, if hot { t.hover } else { t.editor_bg });
+        self.gfx.sketch_rect(ar, if hot { t.text_muted } else { t.border_strong }, 1.0, 92);
+        self.gfx.text(&title, Font::Ui, Rect::new(ar.x + 10.0, ar.y, aw - 28.0, 26.0), t.text, Align::Left);
+        self.gfx.icon(Icon::ChevronDown, Rect::new(ar.right() - 16.0, ar.y + 9.0, 8.0, 8.0), t.text_dim, 1.0);
+        self.hits.push((ar, Target::AgentSwitch));
+        let (state_label, state_color) = match &page.state {
+            State::Starting => ("starting…".to_string(), t.text_dim),
+            State::Ready => ("ready".to_string(), t.git_added),
+            State::Working => ("working…".to_string(), t.accent),
+            State::NeedsAuth => ("sign-in needed".to_string(), t.danger),
+            State::Failed(_) => ("stopped".to_string(), t.danger),
+        };
+        let cwd_name = page.cwd.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| page.cwd.display().to_string());
+        self.gfx.fill_round(Rect::new(ar.right() + 14.0, y + 10.0, 6.0, 6.0), 3.0, state_color);
+        self.gfx.text(&format!("{state_label}  ·  {cwd_name}"), Font::UiSmall, Rect::new(ar.right() + 26.0, y, 300.0, 26.0), t.text_muted, Align::Left);
+        let mut rx = x0 + w;
+        for (label, target, icon) in [("Close", Target::AgentClose, Icon::Close), ("New thread", Target::AgentNew, Icon::Plus)] {
+            let lw = self.gfx.measure(label, Font::Ui) + 40.0;
+            rx -= lw;
+            let r = Rect::new(rx, y, lw, 26.0);
+            let hot = self.hovered(r);
+            self.gfx.fill(r, if hot { t.hover } else { t.editor_bg });
+            self.gfx.sketch_rect(r, if hot { t.text_muted } else { t.border_strong }, 1.0, rx as u32);
+            self.gfx.icon(icon, Rect::new(r.x + 9.0, r.y + 7.0, 12.0, 12.0), t.text_muted, 1.0);
+            self.gfx.text(label, Font::Ui, Rect::new(r.x + 26.0, r.y, lw - 30.0, 26.0), t.text_muted, Align::Left);
+            self.hits.push((r, target));
+            rx -= 8.0;
+        }
+
+        // --- layout: conversation + composer on the left, session on the right
+        let side_w = if w >= 900.0 { 272.0 } else { 0.0 };
+        let col_w = if side_w > 0.0 { w - side_w - 20.0 } else { w };
+        let open_edits: Vec<usize> = page.edits.iter().enumerate().filter(|(_, e)| e.decided.is_none()).map(|(i, _)| i).collect();
+        let edits_h = if open_edits.is_empty() { 0.0 } else { 34.0 };
+        let bottom = area.bottom() - 10.0;
+        let ui_h = self.gfx.ui_line_h();
+        let inner_w = col_w - 28.0;
+        let text_h = page.input.content_height(&self.gfx, inner_w).clamp(ui_h, ui_h * 8.0);
+        let chips = mentions(&page.input.text(), &page.cwd);
+        let chips_h = if chips.is_empty() { 0.0 } else { 30.0 };
+        let comp_h = 12.0 + chips_h + text_h + 10.0 + 34.0;
+        let comp = Rect::new(x0, bottom - comp_h, col_w, comp_h);
+        let body = Rect::new(x0, y + 40.0, col_w, (comp.y - edits_h - 10.0 - (y + 40.0)).max(60.0));
+
+        // Measure items.
+        let gap = 12.0;
+        let mut heights = Vec::with_capacity(page.items.len());
+        for k in 0..page.items.len() {
+            let h = self.agent_item_height(&mut page, k, col_w);
+            heights.push(h);
+        }
+        let total: f32 = heights.iter().sum::<f32>() + gap * heights.len() as f32;
+        let max_scroll = (total - body.h).max(0.0);
+        if page.stick {
+            page.scroll = max_scroll;
+        }
+        page.scroll = page.scroll.clamp(0.0, max_scroll);
+        if page.scroll >= max_scroll - 2.0 {
+            page.stick = true;
+        }
+        self.gfx.push_clip(Rect::new(body.x - 4.0, body.y, body.w + 8.0, body.h));
+        let mut iy = body.y - page.scroll;
+        for k in 0..page.items.len() {
+            let h = heights[k];
+            if iy + h >= body.y && iy <= body.bottom() {
+                self.paint_agent_item(&mut page, k, Rect::new(body.x, iy, col_w, h), focused);
+            }
+            iy += h + gap;
+        }
+        self.gfx.pop_clip();
+        if page.items.is_empty() {
+            self.gfx.text("Ask anything about this project. The agent can read and edit files here.", Font::Ui, body, t.text_dim, Align::Center);
+        }
+        // Auth choices.
+        if page.state == State::NeedsAuth {
+            let mut bx = x0;
+            let by = comp.y - edits_h - 40.0;
+            for (k, (_, name, _)) in page.auth.iter().enumerate() {
+                let lw = self.gfx.measure(name, Font::Ui) + 24.0;
+                let r = Rect::new(bx, by, lw, 28.0);
+                let hot = self.hovered(r);
+                self.gfx.fill(r, if hot { t.accent } else { t.accent.alpha(0.85) });
+                self.gfx.text(name, Font::Ui, r, t.accent_text, Align::Center);
+                self.hits.push((r, Target::AgentAuth(k)));
+                bx += lw + 8.0;
+            }
+        }
+
+        // --- edits awaiting a decision
+        if !open_edits.is_empty() {
+            let ey = comp.y - edits_h - 4.0;
+            let label = format!("{} file{} changed", open_edits.len(), if open_edits.len() == 1 { "" } else { "s" });
+            self.gfx.text(&label, Font::UiSmall, Rect::new(x0, ey, 110.0, 26.0), t.text_muted, Align::Left);
+            let mut ex = x0 + 110.0;
+            for &k in &open_edits {
+                let e = &page.edits[k];
+                let name = e.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let (add, del) = count_changes(e.before.as_deref().unwrap_or(""), &e.after);
+                let lw = self.gfx.measure(&name, Font::UiSmall) + self.gfx.measure(&format!("+{add} −{del}"), Font::UiSmall) + 26.0;
+                if ex + lw > x0 + col_w - 90.0 {
+                    break;
+                }
+                let r = Rect::new(ex, ey + 1.0, lw, 24.0);
+                let hot = self.hovered(r);
+                self.gfx.fill(r, if hot { t.hover } else { t.editor_bg });
+                self.gfx.sketch_rect(r, if hot { t.text_muted } else { t.border_strong }, 1.0, 93 + k as u32);
+                let aw = self.gfx.measure(&format!("+{add}"), Font::UiSmall);
+                self.gfx.text(&format!("+{add}"), Font::UiSmall, Rect::new(r.x + 8.0, r.y, aw, r.h), t.git_added, Align::Left);
+                let dw = self.gfx.measure(&format!("−{del}"), Font::UiSmall);
+                self.gfx.text(&format!("−{del}"), Font::UiSmall, Rect::new(r.x + 12.0 + aw, r.y, dw, r.h), t.git_deleted, Align::Left);
+                self.gfx.text(&name, Font::UiSmall, Rect::new(r.x + 18.0 + aw + dw, r.y, lw, r.h), t.text, Align::Left);
+                self.hits.push((r, Target::AgentEdit(k)));
+                ex += lw + 6.0;
+            }
+            let kw = self.gfx.measure("Keep all", Font::UiSmall) + 20.0;
+            let kr = Rect::new(x0 + col_w - kw, ey + 1.0, kw, 24.0);
+            let hot = self.hovered(kr);
+            self.gfx.sketch_rect(kr, if hot { t.text_muted } else { t.border_strong }, 1.0, 94);
+            self.gfx.text("Keep all", Font::UiSmall, kr, if hot { t.text } else { t.text_muted }, Align::Center);
+            self.hits.push((kr, Target::AgentKeepAll));
+        }
+
+        // --- composer
+        self.gfx.fill(comp, t.editor_bg);
+        self.gfx.sketch_rect(comp, if focused { t.accent.alpha(0.65) } else { t.border_strong }, 1.0, 96);
+        let mut cy = comp.y + 10.0;
+        if !chips.is_empty() {
+            let mut cx = comp.x + 12.0;
+            for (i, (_, path)) in chips.iter().enumerate() {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let lw = self.gfx.measure(&name, Font::UiSmall) + 46.0;
+                if cx + lw > comp.right() - 12.0 {
+                    break;
+                }
+                let r = Rect::new(cx, cy, lw, 22.0);
+                self.gfx.fill(r, t.hover);
+                self.gfx.icon(Icon::File, Rect::new(r.x + 7.0, r.y + 5.0, 12.0, 12.0), t.accent, 1.0);
+                self.gfx.text(&name, Font::UiSmall, Rect::new(r.x + 24.0, r.y, lw - 44.0, r.h), t.text, Align::Left);
+                let xr = Rect::new(r.right() - 20.0, r.y + 3.0, 16.0, 16.0);
+                let xh = self.hovered(xr);
+                if xh {
+                    self.gfx.fill(xr, t.active);
+                }
+                self.gfx.icon(Icon::Close, xr.inset(4.0, 4.0), if xh { t.text } else { t.text_dim }, 1.0);
+                self.hits.push((xr, Target::AgentChipRemove(i)));
+                cx += lw + 6.0;
+            }
+            cy += chips_h;
+        }
+        let text_r = Rect::new(comp.x + 14.0, cy, inner_w, text_h);
+        page.input.paint(&self.gfx, &t, text_r, focused && page.review.is_none(), caret);
+        self.hits.push((Rect::new(comp.x, cy - 6.0, comp.w, text_h + 12.0), Target::AgentInput));
+        // Toolbar.
+        let ty = comp.bottom() - 34.0;
+        let mut tx = comp.x + 10.0;
+        if let Some(name) = self.doc().path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()) {
+            let on = page.include_file;
+            let label = format!("@{name}");
+            let lw = self.gfx.measure(&label, Font::UiSmall) + 28.0;
+            let r = Rect::new(tx, ty + 5.0, lw, 24.0);
+            let hot = self.hovered(r);
+            self.gfx.fill(r, if hot { t.hover } else { t.editor_bg });
+            self.gfx.sketch_rect(r, if on { t.accent.alpha(0.55) } else { t.border_strong }, 1.0, 97);
+            self.gfx.fill_round(Rect::new(r.x + 9.0, r.y + r.h / 2.0 - 3.0, 6.0, 6.0), 3.0, if on { t.accent } else { t.text_dim });
+            self.gfx.text(&label, Font::UiSmall, Rect::new(r.x + 20.0, r.y, lw - 22.0, r.h), if on { t.text } else { t.text_dim }, Align::Left);
+            self.hits.push((r, Target::AgentContext));
+            tx = r.right() + 6.0;
+        }
+        let mut buttons: Vec<(&str, Icon, Target)> = vec![("Attach", Icon::Plus, Target::AgentAttach)];
+        if !page.commands.is_empty() {
+            buttons.push(("Commands", Icon::Spark, Target::AgentSlash));
+        }
+        for (label, icon, target) in buttons {
+            let lw = self.gfx.measure(label, Font::UiSmall) + 30.0;
+            let r = Rect::new(tx, ty + 5.0, lw, 24.0);
+            let hot = self.hovered(r);
+            if hot {
+                self.gfx.fill(r, t.hover);
+            }
+            self.gfx.icon(icon, Rect::new(r.x + 8.0, r.y + 6.0, 12.0, 12.0), if hot { t.text } else { t.text_muted }, 1.0);
+            self.gfx.text(label, Font::UiSmall, Rect::new(r.x + 24.0, r.y, lw - 26.0, r.h), if hot { t.text } else { t.text_muted }, Align::Left);
+            self.hits.push((r, target));
+            tx = r.right() + 4.0;
+        }
+        let working = page.state == State::Working;
+        let send_label = if working { "Stop" } else { "Send" };
+        let sw = self.gfx.measure(send_label, Font::UiStrong) + 34.0;
+        let sr = Rect::new(comp.right() - sw - 8.0, ty + 3.0, sw, 28.0);
+        let hot = self.hovered(sr);
+        let ready = page.state == State::Ready || working;
+        self.gfx.fill(sr, if !ready { t.hover } else if hot { t.accent } else { t.accent.alpha(0.85) });
+        self.gfx.text(send_label, Font::UiStrong, sr, if ready { t.accent_text } else { t.text_dim }, Align::Center);
+        self.hits.push((sr, Target::AgentSend));
+        let hint = if working { "Esc to stop" } else { "Enter to send · Shift+Enter new line · Up for history" };
+        let hw = self.gfx.measure(hint, Font::UiSmall) + 8.0;
+        if sr.x - hw - 8.0 > tx {
+            self.gfx.text(hint, Font::UiSmall, Rect::new(sr.x - hw - 8.0, ty + 3.0, hw, 28.0), t.text_dim, Align::Right);
+        }
+
+        // --- completion list above the composer
+        if let Some(pop) = &page.popup {
+            let rows = pop.items.len().max(1);
+            let pw = (col_w - 20.0).min(560.0);
+            let ph = rows as f32 * 28.0 + 12.0;
+            let pr = Rect::new(comp.x + 10.0, comp.y - ph - 6.0, pw, ph);
+            self.gfx.fill(Rect::new(pr.x + 2.0, pr.y + 3.0, pr.w, pr.h), t.shadow);
+            self.gfx.fill(pr, t.overlay_bg);
+            self.gfx.sketch_rect(pr, t.border_strong, 1.0, 98);
+            if pop.items.is_empty() {
+                let msg = if pop.loading { "Indexing files…" } else { "No matches" };
+                self.gfx.text(msg, Font::UiSmall, Rect::new(pr.x + 14.0, pr.y + 6.0, pw - 28.0, 28.0), t.text_dim, Align::Left);
+            }
+            for (i, (label, _, detail)) in pop.items.iter().enumerate() {
+                let r = Rect::new(pr.x + 4.0, pr.y + 6.0 + i as f32 * 28.0, pw - 8.0, 28.0);
+                let sel = i == pop.sel;
+                if sel {
+                    self.gfx.fill(r, t.active);
+                    self.gfx.fill(Rect::new(r.x, r.y + 6.0, 2.0, r.h - 12.0), t.accent);
+                } else if self.hovered(r) {
+                    self.gfx.fill(r, t.hover);
+                }
+                let icon = if pop.kind == PopKind::Mention { Icon::File } else { Icon::Spark };
+                self.gfx.icon(icon, Rect::new(r.x + 10.0, r.y + 7.0, 13.0, 13.0), if sel { t.accent } else { t.text_dim }, 1.0);
+                let (dir, name) = match label.rsplit_once('/') {
+                    Some((d, n)) if pop.kind == PopKind::Mention => (d.to_string(), n.to_string()),
+                    _ => (String::new(), label.clone()),
+                };
+                let nw = self.gfx.measure(&name, Font::Ui);
+                self.gfx.text(&name, Font::Ui, Rect::new(r.x + 32.0, r.y, r.w - 40.0, r.h), t.text, Align::Left);
+                let extra = if !dir.is_empty() { dir } else { detail.clone() };
+                if !extra.is_empty() {
+                    let ex = r.x + 32.0 + nw + 10.0;
+                    self.gfx.text(&extra, Font::UiSmall, Rect::new(ex, r.y, (r.right() - ex - 8.0).max(0.0), r.h), t.text_dim, Align::Left);
+                }
+                self.hits.push((r, Target::AgentPopup(i)));
+            }
+        }
+
+        // --- session panel
+        if side_w > 0.0 {
+            let side = Rect::new(x0 + col_w + 20.0, y + 40.0, side_w, area.bottom() - y - 50.0);
+            self.paint_agent_side(&mut page, side);
+        }
+
+        // --- review overlay
+        if let Some(mut rv) = page.review.take() {
+            let pr = Rect::new(x0, y + 36.0, w, area.bottom() - y - 44.0);
+            // The panel's own hit first: its buttons, recorded after, sit on top.
+            self.hits.push((pr, Target::AgentPage));
+            self.gfx.fill(Rect::new(pr.x + 3.0, pr.y + 4.0, pr.w, pr.h), t.shadow);
+            self.gfx.fill(pr, t.overlay_bg);
+            self.gfx.sketch_rect(pr, t.border_strong, 1.0, 97);
+            let head = Rect::new(pr.x + 1.0, pr.y + 1.0, pr.w - 2.0, 32.0);
+            self.gfx.fill(head, t.hover);
+            self.gfx.text(&rv.title, Font::UiStrong, Rect::new(head.x + 12.0, head.y, head.w - 300.0, head.h), t.text, Align::Left);
+            let mut bx = head.right() - 8.0;
+            let mut buttons = vec![("Close", Target::AgentReviewClose)];
+            if let Some(k) = rv.edit {
+                if page.edits.get(k).map(|e| e.decided.is_none()).unwrap_or(false) {
+                    buttons.push(("Revert", Target::AgentRevert(k)));
+                    buttons.push(("Keep", Target::AgentKeep(k)));
+                }
+            }
+            for (label, target) in buttons {
+                let lw = self.gfx.measure(label, Font::UiSmall) + 24.0;
+                bx -= lw;
+                let r = Rect::new(bx, head.y + 5.0, lw, 22.0);
+                let hot = self.hovered(r);
+                let primary = label == "Keep";
+                self.gfx.fill(r, if primary { if hot { t.accent } else { t.accent.alpha(0.85) } } else if hot { t.active } else { t.overlay_bg });
+                if !primary {
+                    self.gfx.sketch_rect(r, t.border_strong, 1.0, bx as u32);
+                }
+                self.gfx.text(label, Font::UiSmall, r, if primary { t.accent_text } else { t.text_muted }, Align::Center);
+                self.hits.push((r, target));
+                bx -= 8.0;
+            }
+            let body = Rect::new(pr.x + 1.0, head.bottom(), pr.w - 2.0, pr.h - 34.0);
+            self.paint_diff_lines(&rv.lines, body, &mut rv.scroll);
+            page.review = Some(rv);
+        }
+        self.agent = Some(page);
+    }
+
+    /// The session panel: what the agent is doing and has done.
+    fn paint_agent_side(&mut self, page: &mut AgentPage, r: Rect) {
+        let t = self.theme.clone();
+        self.gfx.fill(r, t.rail_bg);
+        self.gfx.sketch_rect(r, t.border, 1.0, 160);
+        let x = r.x + 16.0;
+        let w = r.w - 32.0;
+        let mut y = r.y + 12.0;
+        let section = |this: &mut App, label: &str, y: &mut f32| {
+            this.gfx.text(label, Font::UiSmall, Rect::new(x, *y, w, 20.0), t.text_dim, Align::Left);
+            *y += 22.0;
+        };
+        let line = |this: &mut App, text: &str, color: Color, y: &mut f32| {
+            this.gfx.text(text, Font::Ui, Rect::new(x, *y, w, 22.0), color, Align::Left);
+            *y += 22.0;
+        };
+        // Session.
+        section(self, "SESSION", &mut y);
+        line(self, &agent_title(&page.name), t.text, &mut y);
+        let (label, color) = match &page.state {
+            State::Starting => ("Starting", t.text_dim),
+            State::Ready => ("Ready", t.git_added),
+            State::Working => ("Working", t.accent),
+            State::NeedsAuth => ("Sign-in needed", t.danger),
+            State::Failed(_) => ("Stopped", t.danger),
+        };
+        self.gfx.fill_round(Rect::new(x, y + 8.0, 6.0, 6.0), 3.0, color);
+        self.gfx.text(label, Font::Ui, Rect::new(x + 14.0, y, w - 14.0, 22.0), t.text_muted, Align::Left);
+        y += 22.0;
+        let secs = page.started.elapsed().as_secs();
+        let age = if secs < 60 { format!("{secs}s") } else if secs < 3600 { format!("{}m", secs / 60) } else { format!("{}h {}m", secs / 3600, secs % 3600 / 60) };
+        let folder = page.cwd.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| page.cwd.display().to_string());
+        line(self, &format!("{folder}  ·  {age}"), t.text_muted, &mut y);
+        y += 10.0;
+
+        // Activity.
+        section(self, "ACTIVITY", &mut y);
+        let mut kinds: Vec<(String, usize)> = Vec::new();
+        let (mut tools, mut failed) = (0usize, 0usize);
+        for item in &page.items {
+            if let Item::Tool { kind, status, .. } = item {
+                tools += 1;
+                if status == "failed" {
+                    failed += 1;
+                }
+                match kinds.iter_mut().find(|(k, _)| k == kind) {
+                    Some(e) => e.1 += 1,
+                    None => kinds.push((kind.clone(), 1)),
+                }
+            }
+        }
+        line(self, &format!("{} turn{}  ·  {tools} tool call{}", page.turns, if page.turns == 1 { "" } else { "s" }, if tools == 1 { "" } else { "s" }), t.text, &mut y);
+        if !kinds.is_empty() {
+            kinds.sort_by(|a, b| b.1.cmp(&a.1));
+            let s: Vec<String> = kinds.iter().take(4).map(|(k, n)| format!("{k} {n}")).collect();
+            line(self, &s.join("  ·  "), t.text_muted, &mut y);
+        }
+        if failed > 0 {
+            line(self, &format!("{failed} failed"), t.danger, &mut y);
+        }
+        y += 10.0;
+
+        // Context window (when the agent reports it).
+        if let Some((used, size, cost)) = &page.usage {
+            section(self, "CONTEXT", &mut y);
+            let frac = if *size > 0 { (*used as f32 / *size as f32).clamp(0.0, 1.0) } else { 0.0 };
+            let bar = Rect::new(x, y + 4.0, w, 6.0);
+            self.gfx.fill_round(bar, 3.0, t.hover);
+            self.gfx.fill_round(Rect::new(bar.x, bar.y, (bar.w * frac).max(6.0), bar.h), 3.0, if frac > 0.85 { t.danger } else { t.accent });
+            y += 16.0;
+            let mut text = format!("{} of {} tokens", short(*used), short(*size));
+            if let Some(c) = cost {
+                text.push_str(&format!("  ·  {c}"));
+            }
+            line(self, &text, t.text_muted, &mut y);
+            y += 10.0;
+        }
+
+        // Plan progress.
+        if let Some(entries) = page.items.iter().rev().find_map(|i| if let Item::Plan(p) = i { Some(p.clone()) } else { None }) {
+            section(self, "PLAN", &mut y);
+            let done = entries.iter().filter(|e| e.1 == "completed").count();
+            let frac = if entries.is_empty() { 0.0 } else { done as f32 / entries.len() as f32 };
+            let bar = Rect::new(x, y + 4.0, w, 6.0);
+            self.gfx.fill_round(bar, 3.0, t.hover);
+            self.gfx.fill_round(Rect::new(bar.x, bar.y, (bar.w * frac).max(6.0), bar.h), 3.0, t.git_added);
+            y += 16.0;
+            line(self, &format!("{done} of {} done", entries.len()), t.text_muted, &mut y);
+            if let Some((now, _)) = entries.iter().find(|e| e.1 == "in_progress") {
+                line(self, now, t.text, &mut y);
+            }
+            y += 10.0;
+        }
+
+        // Files the agent wrote.
+        if !page.edits.is_empty() {
+            section(self, "FILES CHANGED", &mut y);
+            for (k, e) in page.edits.iter().enumerate() {
+                if y + 24.0 > r.bottom() - 60.0 {
+                    break;
+                }
+                let row = Rect::new(r.x + 6.0, y, r.w - 12.0, 24.0);
+                if self.hovered(row) {
+                    self.gfx.fill(row, t.hover);
+                }
+                let (add, del) = count_changes(e.before.as_deref().unwrap_or(""), &e.after);
+                let name = e.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let (mark, mc) = match e.decided {
+                    Some(true) => ("kept", t.text_dim),
+                    Some(false) => ("reverted", t.text_dim),
+                    None => ("review", t.accent),
+                };
+                self.gfx.text(&name, Font::Ui, Rect::new(x, y, w - 120.0, 24.0), if e.decided == Some(false) { t.text_dim } else { t.text }, Align::Left);
+                self.gfx.text(&format!("+{add} −{del}"), Font::UiSmall, Rect::new(x + w - 118.0, y, 60.0, 24.0), t.text_muted, Align::Right);
+                self.gfx.text(mark, Font::UiSmall, Rect::new(x + w - 52.0, y, 52.0, 24.0), mc, Align::Right);
+                self.hits.push((row, Target::AgentEdit(k)));
+                y += 24.0;
+            }
+            y += 10.0;
+        }
+
+        // Slash commands.
+        if !page.commands.is_empty() && y + 60.0 < r.bottom() {
+            section(self, "COMMANDS", &mut y);
+            for (i, (name, desc)) in page.commands.iter().enumerate() {
+                if y + 22.0 > r.bottom() - 8.0 {
+                    break;
+                }
+                let row = Rect::new(r.x + 6.0, y, r.w - 12.0, 22.0);
+                if self.hovered(row) {
+                    self.gfx.fill(row, t.hover);
+                }
+                let label = format!("/{name}");
+                let nw = self.gfx.measure(&label, Font::UiSmall);
+                self.gfx.text(&label, Font::UiSmall, Rect::new(x, y, nw + 4.0, 22.0), t.accent, Align::Left);
+                self.gfx.text(desc, Font::UiSmall, Rect::new(x + nw + 10.0, y, (w - nw - 10.0).max(0.0), 22.0), t.text_dim, Align::Left);
+                self.hits.push((row, Target::AgentCommand(i)));
+                y += 22.0;
+            }
+        }
+    }
+
+    fn agent_item_height(&mut self, page: &mut AgentPage, k: usize, col_w: f32) -> f32 {
+        let gfx_line = self.gfx.line_h;
+        let cwd = page.cwd.clone();
+        match &mut page.items[k] {
+            Item::User { text, md } => ensure_md(&self.gfx, &self.theme, md, text, col_w - 28.0, &cwd) + 20.0,
+            Item::Agent { text, md, .. } => ensure_md(&self.gfx, &self.theme, md, text, col_w, &cwd),
+            Item::Thought { .. } => 22.0,
+            Item::Tool { locations, diffs, output, status, .. } => {
+                let mut h = 26.0;
+                if !locations.is_empty() || !diffs.is_empty() {
+                    h += 26.0;
+                }
+                if status == "failed" && !output.is_empty() {
+                    h += gfx_line * output.lines().take(3).count() as f32 + 6.0;
+                }
+                h
+            }
+            Item::Plan(entries) => 26.0 + entries.len() as f32 * 22.0,
+            Item::Permission { .. } => 72.0,
+            Item::Notice { text, .. } => 22.0 * text.lines().count().max(1) as f32,
+        }
+    }
+
+    fn paint_agent_item(&mut self, page: &mut AgentPage, k: usize, r: Rect, _focused: bool) {
+        let t = self.theme.clone();
+        let mut new_links: Vec<(Rect, String)> = Vec::new();
+        match &page.items[k] {
+            Item::User { md, .. } => {
+                self.gfx.fill(r, t.hover);
+                self.gfx.sketch_rect(r, t.border_strong, 1.0, 100 + k as u32);
+                self.gfx.fill(Rect::new(r.x, r.y + 6.0, 2.0, r.h - 12.0), t.accent);
+                if let Some(c) = &md.cache {
+                    new_links.extend(c.paint(&self.gfx, &t, Rect::new(r.x - 14.0, r.y - 10.0, r.w + 28.0, r.h + 10.0), 0.0));
+                }
+            }
+            Item::Agent { md, .. } => {
+                if let Some(c) = &md.cache {
+                    new_links.extend(c.paint(&self.gfx, &t, Rect::new(r.x - 28.0, r.y - 20.0, r.w + 56.0, r.h + 20.0), 0.0));
+                }
+            }
+            Item::Thought { text } => {
+                let first: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(140).collect();
+                self.gfx.icon(Icon::Spark, Rect::new(r.x, r.y + 5.0, 12.0, 12.0), t.text_dim, 1.0);
+                self.gfx.text(&format!("Thinking · {first}"), Font::UiSmall, Rect::new(r.x + 20.0, r.y, r.w - 20.0, r.h), t.text_dim, Align::Left);
+            }
+            Item::Tool { title, kind, status, locations, diffs, output, .. } => {
+                let (glyph, color) = match status.as_str() {
+                    "completed" => ("✓", t.git_added),
+                    "failed" => ("✗", t.danger),
+                    "in_progress" => ("●", t.accent),
+                    _ => ("○", t.text_dim),
+                };
+                self.gfx.text(glyph, Font::UiStrong, Rect::new(r.x, r.y, 16.0, 26.0), color, Align::Center);
+                let kw = self.gfx.measure(kind, Font::UiSmall) + 12.0;
+                let tag = Rect::new(r.x + 22.0, r.y + 4.0, kw, 18.0);
+                self.gfx.sketch_rect(tag, t.border_strong, 1.0, 110 + k as u32);
+                self.gfx.text(kind, Font::UiSmall, tag, t.text_muted, Align::Center);
+                let title = if title.is_empty() { "Tool call".to_string() } else { title.clone() };
+                self.gfx.text(&title, Font::Ui, Rect::new(tag.right() + 8.0, r.y, r.w - kw - 40.0, 26.0), t.text, Align::Left);
+                let mut cx = r.x + 22.0;
+                let cy = r.y + 28.0;
+                for (j, (p, old, new)) in diffs.iter().enumerate() {
+                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let (add, del) = count_changes(old.as_deref().unwrap_or(""), new);
+                    let label = format!("+{add} −{del}  {name}");
+                    let lw = self.gfx.measure(&label, Font::UiSmall) + 16.0;
+                    let cr = Rect::new(cx, cy, lw, 22.0);
+                    let hot = self.hovered(cr);
+                    self.gfx.fill(cr, if hot { t.hover } else { t.editor_bg });
+                    self.gfx.sketch_rect(cr, if hot { t.text_muted } else { t.border_strong }, 1.0, 120 + j as u32);
+                    self.gfx.text(&label, Font::UiSmall, cr, t.text_muted, Align::Center);
+                    self.hits.push((cr, Target::AgentDiff(k, j)));
+                    cx += lw + 6.0;
+                }
+                for (p, line) in locations.iter().take(6) {
+                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let label = match line {
+                        Some(l) => format!("{name}:{l}"),
+                        None => name,
+                    };
+                    let lw = self.gfx.measure(&label, Font::UiSmall) + 16.0;
+                    if cx + lw > r.right() {
+                        break;
+                    }
+                    let cr = Rect::new(cx, cy, lw, 22.0);
+                    let hot = self.hovered(cr);
+                    self.gfx.fill(cr, if hot { t.hover } else { t.editor_bg });
+                    self.gfx.sketch_rect(cr, if hot { t.text_muted } else { t.border_strong }, 1.0, 130 + cx as u32);
+                    self.gfx.text(&label, Font::UiSmall, cr, if hot { t.text } else { t.text_dim }, Align::Center);
+                    let target = match line {
+                        Some(l) => format!("open:{}:{l}", p.display()),
+                        None => format!("open:{}", p.display()),
+                    };
+                    new_links.push((cr, target));
+                    cx += lw + 6.0;
+                }
+                if status == "failed" && !output.is_empty() {
+                    let oy = if locations.is_empty() && diffs.is_empty() { r.y + 28.0 } else { r.y + 54.0 };
+                    for (j, l) in output.lines().take(3).enumerate() {
+                        self.gfx.text(l, Font::Mono, Rect::new(r.x + 22.0, oy + j as f32 * self.gfx.line_h, r.w - 22.0, self.gfx.line_h), t.danger, Align::Left);
+                    }
+                }
+            }
+            Item::Plan(entries) => {
+                self.gfx.text("Plan", Font::UiStrong, Rect::new(r.x, r.y, 200.0, 24.0), t.text_muted, Align::Left);
+                for (j, (text, status)) in entries.iter().enumerate() {
+                    let yy = r.y + 26.0 + j as f32 * 22.0;
+                    let (glyph, c) = match status.as_str() {
+                        "completed" => ("✓", t.git_added),
+                        "in_progress" => ("●", t.accent),
+                        _ => ("○", t.text_dim),
+                    };
+                    self.gfx.text(glyph, Font::UiSmall, Rect::new(r.x + 4.0, yy, 14.0, 22.0), c, Align::Center);
+                    self.gfx.text(text, Font::Ui, Rect::new(r.x + 24.0, yy, r.w - 24.0, 22.0), if status == "completed" { t.text_dim } else { t.text }, Align::Left);
+                }
+            }
+            Item::Permission { title, options, answer, .. } => {
+                let card = Rect::new(r.x, r.y, r.w, r.h);
+                self.gfx.fill(card, t.overlay_bg);
+                self.gfx.sketch_rect(card, if answer.is_none() { t.accent.alpha(0.7) } else { t.border_strong }, 1.0, 140 + k as u32);
+                self.gfx.text(&format!("Allow: {title}"), Font::UiStrong, Rect::new(card.x + 14.0, card.y + 4.0, card.w - 28.0, 28.0), t.text, Align::Left);
+                match answer {
+                    Some(a) => {
+                        self.gfx.text(&format!("Answered: {a}"), Font::UiSmall, Rect::new(card.x + 14.0, card.y + 36.0, card.w - 28.0, 26.0), t.text_dim, Align::Left);
+                    }
+                    None => {
+                        let mut bx = card.x + 14.0;
+                        for (j, (_, name, kind)) in options.iter().enumerate() {
+                            let lw = self.gfx.measure(name, Font::UiSmall) + 24.0;
+                            let br = Rect::new(bx, card.y + 36.0, lw, 26.0);
+                            let hot = self.hovered(br);
+                            let allow = kind.starts_with("allow");
+                            if allow {
+                                self.gfx.fill(br, if hot { t.accent } else { t.accent.alpha(0.85) });
+                            } else {
+                                self.gfx.fill(br, if hot { t.active } else { t.overlay_bg });
+                                self.gfx.sketch_rect(br, t.border_strong, 1.0, 150 + j as u32);
+                            }
+                            self.gfx.text(name, Font::UiSmall, br, if allow { t.accent_text } else { t.text_muted }, Align::Center);
+                            self.hits.push((br, Target::AgentOption(k, j)));
+                            bx += lw + 8.0;
+                        }
+                    }
+                }
+            }
+            Item::Notice { text, error } => {
+                for (j, l) in text.lines().enumerate() {
+                    self.gfx.text(l, Font::UiSmall, Rect::new(r.x, r.y + j as f32 * 22.0, r.w, 22.0), if *error { t.danger } else { t.text_dim }, Align::Left);
+                }
+            }
+        }
+        for (rect, url) in new_links {
+            let idx = page.links.len();
+            page.links.push(url);
+            self.hits.push((rect, Target::AgentLink(idx)));
+        }
+    }
+
+    /// Footer chip text while the agent page is closed.
+    pub(super) fn agent_chip(&self) -> Option<(String, Color)> {
+        let page = self.agent.as_ref()?;
+        if self.agent_open {
+            return None;
+        }
+        let name = agent_title(&page.name);
+        Some(if page.needs_you() {
+            (format!("● {name} needs you"), self.theme.accent)
+        } else {
+            match &page.state {
+                State::Working => (format!("● {name} working"), self.theme.accent),
+                State::Failed(_) | State::NeedsAuth => (format!("● {name} stopped"), self.theme.danger),
+                _ => (format!("● {name}"), self.theme.text_dim),
+            }
+        })
+    }
+}
+
+/// `@path` tokens in a prompt that name real files (relative to the
+/// agent's folder, or absolute): (token as typed, path).
+fn mentions(text: &str, cwd: &Path) -> Vec<(String, PathBuf)> {
+    let mut out: Vec<(String, PathBuf)> = Vec::new();
+    for word in text.split_whitespace() {
+        if let Some(p) = word.strip_prefix('@') {
+            let p = p.trim_end_matches([',', '.', ';', ':', ')', '?', '!']);
+            let path = if Path::new(p).is_absolute() { PathBuf::from(p) } else { cwd.join(p) };
+            if path.is_file() && !out.iter().any(|(_, q)| *q == path) {
+                out.push((format!("@{p}"), path));
+            }
+        }
+    }
+    out
+}
+
+fn short(n: u64) -> String {
+    match n {
+        n if n >= 1_000_000 => format!("{:.1}M", n as f64 / 1e6),
+        n if n >= 1_000 => format!("{:.1}k", n as f64 / 1e3),
+        n => n.to_string(),
+    }
+}
+
+/// Build / reuse a message's markdown layout; returns its content height.
+fn ensure_md(gfx: &Gfx, theme: &Theme, md: &mut Md, text: &str, width: f32, base: &Path) -> f32 {
+    let key = (text.len(), width.to_bits());
+    let stale = md.cache.is_none() || md.built != key || !md.cache.as_ref().map(|c| c.valid(gfx, theme, width, md.id, text.len() as u64)).unwrap_or(false);
+    if stale {
+        md.cache = Some(Cache::build(gfx, theme, text, width, md.id, text.len() as u64, Some(base)));
+        md.built = key;
+    }
+    (md.cache.as_ref().map(|c| c.total_height()).unwrap_or(40.0) - 40.0).max(18.0)
+}
+
+fn count_changes(old: &str, new: &str) -> (usize, usize) {
+    let hunks = crate::text::diff::diff_lines(&crate::text::diff::lines(old), &crate::text::diff::lines(new));
+    hunks.iter().fold((0, 0), |(a, d), h| (a + h.new.len(), d + h.old.len()))
+}

@@ -59,6 +59,12 @@ impl App {
                 return true;
             }
         }
+        if self.agent_open && self.focus == Focus::Agent {
+            if self.agent_key(host, k, mods) {
+                host.invalidate();
+                return true;
+            }
+        }
         if self.git.is_some() && self.focus == Focus::Git {
             if self.git_key(host, k, mods) {
                 host.invalidate();
@@ -153,7 +159,7 @@ impl App {
                     return true;
                 }
             }
-            Focus::Editor | Focus::Picker | Focus::Git => {}
+            Focus::Editor | Focus::Picker | Focus::Git | Focus::Agent => {}
         }
         if self.focus == Focus::Editor && k == VK_RETURN && self.docs[self.active].results.is_some() {
             self.open_result();
@@ -328,6 +334,7 @@ impl App {
             }
             Focus::Picker => self.picker_char(c),
             Focus::Git => self.git_char(c),
+            Focus::Agent => self.agent_char(c),
             Focus::RailFilter => {
                 self.rail_filter.char(c);
                 self.rail_scroll = 0.0;
@@ -417,6 +424,21 @@ impl App {
             self.rail_open = false;
         }
         let Some(target) = target else { return };
+        if self.agent_open
+            && matches!(
+                target,
+                Target::AgentPage | Target::AgentInput | Target::AgentSend | Target::AgentContext | Target::AgentClose | Target::AgentNew
+                    | Target::AgentSwitch | Target::AgentOption(..) | Target::AgentAuth(_) | Target::AgentLink(_) | Target::AgentDiff(..)
+                    | Target::AgentEdit(_) | Target::AgentKeep(_) | Target::AgentKeepAll | Target::AgentRevert(_) | Target::AgentReviewClose
+                    | Target::AgentPopup(_) | Target::AgentChipRemove(_) | Target::AgentAttach | Target::AgentSlash | Target::AgentCommand(_)
+            )
+        {
+            if button == Button::Left {
+                self.focus = Focus::Agent;
+                self.agent_click(host, target, x, y, clicks, mods.shift);
+            }
+            return;
+        }
         if self.git.is_some()
             && matches!(
                 target,
@@ -596,6 +618,7 @@ impl App {
             (Target::Status(StatusItem::Info), _) => {}
             (Target::Status(StatusItem::Follow), Button::Left) => self.exec(host, Command::ToggleFollow),
             (Target::Status(StatusItem::Branch), Button::Left) => self.open_git(),
+            (Target::Status(StatusItem::Agent), Button::Left) => self.open_agent(),
             (Target::Status(item), Button::Left) => self.open_menu(MenuKind::Status(item), (x, y), true),
             _ => {}
         }
@@ -762,6 +785,7 @@ impl App {
         match target {
             Some(Target::PickerRow(_) | Target::PickerPage) => self.picker_wheel(dy),
             Some(t @ (Target::GitRow(_) | Target::GitStage(_) | Target::GitDiff | Target::GitPage)) => self.git_wheel(Some(t), dy),
+            Some(Target::AgentPage | Target::AgentInput | Target::AgentLink(_) | Target::AgentOption(..) | Target::AgentDiff(..)) => self.agent_wheel(dy),
             Some(Target::TreeRow(_)) => {
                 self.tree_scroll = (self.tree_scroll - dy * 3.0 * 26.0).max(0.0);
             }

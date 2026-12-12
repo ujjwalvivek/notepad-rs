@@ -41,11 +41,20 @@ pub struct Settings {
     pub mask_secrets: bool,
     /// Pin enclosing functions / sections at the top while scrolling.
     pub sticky_scroll: bool,
+    /// ACP agents: (name, command line). First is the default.
+    pub agents: Vec<(String, String)>,
+}
+
+fn default_agents() -> Vec<(String, String)> {
+    vec![
+        ("claude".into(), "npx -y @agentclientprotocol/claude-agent-acp".into()),
+        ("opencode".into(), "opencode acp".into()),
+    ]
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { font_size: 13.0, theme: ThemeName::Dark, wrap: true, show_whitespace: false, restore_session: true, rail_pinned: false, mask_secrets: true, sticky_scroll: true }
+        Self { font_size: 13.0, theme: ThemeName::Dark, wrap: true, show_whitespace: false, restore_session: true, rail_pinned: false, mask_secrets: true, sticky_scroll: true, agents: default_agents() }
     }
 }
 
@@ -69,6 +78,7 @@ impl Settings {
 
     pub fn parse(text: &str) -> Self {
         let mut s = Settings::default();
+        let mut saw_agent = false;
         for line in text.lines() {
             let line = line.split('#').next().unwrap_or("").trim();
             let Some((k, v)) = line.split_once('=') else { continue };
@@ -82,6 +92,18 @@ impl Settings {
                 "theme" => s.theme = ThemeName::parse(v).unwrap_or(s.theme),
                 "mask_secrets" => s.mask_secrets = parse_bool(v).unwrap_or(s.mask_secrets),
                 "sticky_scroll" => s.sticky_scroll = parse_bool(v).unwrap_or(s.sticky_scroll),
+                k if k.starts_with("agent.") && !v.is_empty() => {
+                    // Agents listed in the file replace the defaults, in order.
+                    if !saw_agent {
+                        s.agents.clear();
+                        saw_agent = true;
+                    }
+                    let name = k["agent.".len()..].trim().to_string();
+                    match s.agents.iter_mut().find(|(n, _)| *n == name) {
+                        Some(a) => a.1 = v.to_string(),
+                        None => s.agents.push((name, v.to_string())),
+                    }
+                }
                 "word_wrap" => s.wrap = parse_bool(v).unwrap_or(s.wrap),
                 "show_whitespace" => s.show_whitespace = parse_bool(v).unwrap_or(s.show_whitespace),
                 "restore_session" => s.restore_session = parse_bool(v).unwrap_or(s.restore_session),
@@ -118,7 +140,11 @@ impl Settings {
              mask_secrets = {}\n\
              \n\
              # Keep the enclosing function / class / section pinned at the top while scrolling.\n\
-             sticky_scroll = {}\n",
+             sticky_scroll = {}\n\
+             \n\
+             # Coding agents for Ctrl+Shift+A (Agent Client Protocol). agent.<name> = command line;\n\
+             # the first is the default. Claude Code runs through Zed's ACP adapter (needs Node.js).\n\
+             {}",
             self.font_size,
             self.theme.as_str(),
             self.wrap,
@@ -126,7 +152,8 @@ impl Settings {
             self.restore_session,
             if self.rail_pinned { "pinned" } else { "auto" },
             self.mask_secrets,
-            self.sticky_scroll
+            self.sticky_scroll,
+            self.agents.iter().map(|(n, c)| format!("agent.{n} = {c}\n")).collect::<String>()
         )
     }
 
@@ -489,7 +516,7 @@ mod tests {
 
     #[test]
     fn settings_roundtrip() {
-        let s = Settings { font_size: 15.0, theme: ThemeName::Rose, wrap: false, show_whitespace: true, restore_session: false, rail_pinned: true, mask_secrets: false, sticky_scroll: false };
+        let s = Settings { font_size: 15.0, theme: ThemeName::Rose, wrap: false, show_whitespace: true, restore_session: false, rail_pinned: true, mask_secrets: false, sticky_scroll: false, agents: vec![("claude".into(), "npx x".into()), ("mine".into(), "my-agent --acp".into())] };
         assert_eq!(Settings::parse(&s.to_text()), s);
     }
 

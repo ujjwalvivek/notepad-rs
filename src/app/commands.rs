@@ -62,6 +62,7 @@ pub enum Command {
     ToggleSecrets,
     ToggleSticky,
     SourceControl,
+    Agent,
     GotoSymbol,
     ToggleFollow,
     FormatJson,
@@ -161,6 +162,7 @@ pub static COMMANDS: &[CommandInfo] = cmds! {
     ToggleSecrets, "Mask Secrets", [];
     ToggleSticky, "Sticky Scroll", [];
     SourceControl, "Source Control", ["ctrl+shift+g"];
+    Agent, "Agent (Claude Code / opencode)", ["ctrl+shift+a"];
     GotoSymbol, "Go to Symbol…", ["ctrl+shift+o"];
     ToggleFollow, "Follow File (Live Tail)", [];
     FormatJson, "Format JSON", [];

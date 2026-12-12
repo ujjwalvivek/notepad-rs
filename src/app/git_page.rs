@@ -87,11 +87,10 @@ impl GitPage {
     }
 }
 
-fn status_color(t: &Theme, c: char) -> Color {
+pub(super) fn status_color(t: &Theme, c: char) -> Color {
     match c {
-        'A' | '?' => t.git_added,
+        'A' | '?' | 'U' => t.git_added,
         'D' => t.git_deleted,
-        'U' => t.danger,
         _ => t.git_modified,
     }
 }
@@ -125,6 +124,7 @@ impl App {
         });
         self.focus = Focus::Git;
         self.picker = None;
+        self.agent_open = false;
         self.close_bar();
         self.menu = None;
         self.rail_open = false;
@@ -480,8 +480,7 @@ impl App {
                     self.gfx.fill(r, t.hover);
                 }
                 let code = if *s { e.x } else if e.untracked() { 'U' } else { e.y };
-                let code_c = if *s { e.x } else if e.untracked() { '?' } else { e.y };
-                self.gfx.text(&code.to_string(), Font::Mono, Rect::new(r.x + 8.0, r.y, 14.0, r.h), status_color(&t, code_c), Align::Center);
+                self.gfx.text(&code.to_string(), Font::Mono, Rect::new(r.x + 8.0, r.y, 14.0, r.h), status_color(&t, code), Align::Center);
                 let (dir, name) = match e.path.rsplit_once('/') {
                     Some((d, n)) => (d.to_string(), n.to_string()),
                     None => (String::new(), e.path.clone()),
@@ -581,6 +580,7 @@ impl App {
             let exact = page.branches.iter().any(|b| b.to_lowercase() == filter);
             let n = matches.len() + usize::from(!filter.is_empty() && !exact);
             let panel = Rect::new(br.x, br.bottom() + 4.0, 300.0, 44.0 + n as f32 * ROW_H + 6.0);
+            self.hits.push((panel, Target::GitPage));
             self.gfx.fill(Rect::new(panel.x + 2.0, panel.y + 3.0, panel.w, panel.h), t.shadow);
             self.gfx.fill(panel, t.overlay_bg);
             self.gfx.sketch_rect(panel, t.border_strong, 1.0, 79);
@@ -609,7 +609,6 @@ impl App {
                 self.gfx.text(&format!("Create branch “{}”", page.branch_filter.text().trim()), Font::Ui, Rect::new(r.x + 30.0, r.y, r.w - 36.0, r.h), t.text, Align::Left);
                 self.hits.push((r, Target::GitBranchCreate));
             }
-            self.hits.push((panel, Target::GitPage));
         }
         self.git = Some(page);
     }

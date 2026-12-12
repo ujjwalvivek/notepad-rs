@@ -398,6 +398,30 @@ impl NoWindow for Command {
     }
 }
 
+/// Status of every changed file under `folder` (absolute paths), for the
+/// rail: one letter per file. Off-thread.
+pub fn fetch_tree_status(folder: PathBuf, bg: Sender<Bg>, waker: Waker) {
+    std::thread::spawn(move || {
+        let entries = find_repo(&folder)
+            .and_then(|root| {
+                let out = run(&root, &["status", "--porcelain=v1", "-z", "-uall"], None).ok()?;
+                let st = parse_status(&out);
+                Some(
+                    st.entries
+                        .into_iter()
+                        .map(|e| {
+                            let code = if e.untracked() { 'U' } else if e.y != ' ' { e.y } else { e.x };
+                            (root.join(e.path.replace('/', "\\")), code)
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .unwrap_or_default();
+        let _ = bg.send(Bg::TreeStatus { folder, entries });
+        waker.wake();
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

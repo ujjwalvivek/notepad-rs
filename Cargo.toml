@@ -9,6 +9,8 @@ build = "scripts/build.rs"
 [dependencies]
 # Text core: rope buffer (Zed-style), regex search, legacy encodings.
 ropey = "1.6"
+# Agent Client Protocol messages (JSON-RPC).
+serde_json = "1"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
 encoding_rs = "0.8"
 

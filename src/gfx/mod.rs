@@ -439,6 +439,16 @@ impl Gfx {
 
     /// A text layout for `text` (UTF-16) in `font`. `max_w` wraps when
     /// `wrap` is set; otherwise it only bounds alignment.
+    /// Height of one line of UI text.
+    pub fn ui_line_h(&self) -> f32 {
+        let layout = self.layout(&utf16("Ag"), Font::Ui, 1000.0, false);
+        let mut m = DWRITE_TEXT_METRICS::default();
+        unsafe {
+            let _ = layout.GetMetrics(&mut m);
+        }
+        m.height.max(14.0)
+    }
+
     pub fn layout(&self, text: &[u16], font: Font, max_w: f32, wrap: bool) -> IDWriteTextLayout {
         unsafe {
             let layout = self.dw.CreateTextLayout(text, self.format(font), max_w.max(1.0), 10_000.0).expect("layout");

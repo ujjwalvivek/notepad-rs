@@ -30,6 +30,7 @@ pub enum Icon {
     File,
     FolderOpen,
     Branch,
+    Spark,
 }
 
 type Stroke = &'static [(f32, f32)];
@@ -89,6 +90,9 @@ fn strokes(icon: Icon) -> Vec<Vec<(f32, f32)>> {
             }
             vec![top, bottom, pupil]
         }
+        Icon::Spark => vec![
+            s(&[(8.0, 1.8), (9.1, 6.4), (14.0, 8.0), (9.1, 9.6), (8.0, 14.2), (6.9, 9.6), (2.0, 8.0), (6.9, 6.4), (8.0, 1.8)]),
+        ],
         Icon::Branch => vec![
             s(&[(5.0, 4.4), (5.1, 11.6)]),
             s(&[(11.0, 6.4), (10.9, 8.2), (8.4, 9.4), (5.2, 10.6)]),

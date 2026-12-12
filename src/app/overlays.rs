@@ -85,6 +85,7 @@ pub const MENU_BAR: &[(&str, &[Option<Command>])] = &[
             Some(CommandPalette),
             Some(ToggleRail),
             Some(SourceControl),
+            Some(Agent),
             None,
             Some(ToggleWrap),
             Some(ToggleWhitespace),

@@ -15,6 +15,8 @@ mod input;
 mod folder;
 mod markdown;
 mod motion;
+mod acp;
+mod agent;
 mod git;
 mod git_page;
 mod overlays;
@@ -61,6 +63,8 @@ pub enum Bg {
     GitBase { doc: u64, base: Option<std::sync::Arc<Vec<u64>>> },
     GitMarks { doc: u64, version: u64, marks: Vec<(usize, crate::text::diff::Mark)> },
     Git(git::Reply),
+    Agent(acp::AgentMsg),
+    TreeStatus { folder: PathBuf, entries: Vec<(PathBuf, char)> },
 }
 
 /// Brand mark (raw premultiplied BGRA, 128 px): rail header + welcome page.
@@ -80,6 +84,8 @@ pub enum StatusItem {
     Follow,
     /// Git branch (opens source control).
     Branch,
+    /// Agent running in the background (opens its page).
+    Agent,
     /// Informational (lines, size, read-only): not clickable.
     Info,
 }
@@ -111,6 +117,28 @@ pub enum Target {
     PreviewClose,
     /// A link in the markdown preview (index into `preview_links`).
     PreviewLink(usize),
+    // Agent page.
+    AgentPage,
+    AgentInput,
+    AgentSend,
+    AgentContext,
+    AgentClose,
+    AgentNew,
+    AgentSwitch,
+    AgentOption(usize, usize),
+    AgentAuth(usize),
+    AgentLink(usize),
+    AgentDiff(usize, usize),
+    AgentEdit(usize),
+    AgentKeep(usize),
+    AgentKeepAll,
+    AgentRevert(usize),
+    AgentReviewClose,
+    AgentPopup(usize),
+    AgentChipRemove(usize),
+    AgentAttach,
+    AgentSlash,
+    AgentCommand(usize),
     // Source control page.
     GitPage,
     GitRow(usize),
@@ -183,6 +211,8 @@ pub enum Focus {
     Picker,
     /// The source control page.
     Git,
+    /// The agent page.
+    Agent,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -308,6 +338,13 @@ pub struct App {
     bg_rx: std::sync::mpsc::Receiver<Bg>,
     waker: window::Waker,
     git: Option<git_page::GitPage>,
+    agent: Option<agent::AgentPage>,
+    agent_open: bool,
+    agent_gen: u64,
+    /// Git status letters for the rail: (folder, file -> letter, changed dirs).
+    tree_git: Option<(PathBuf, std::collections::HashMap<PathBuf, char>, std::collections::HashSet<PathBuf>)>,
+    tree_git_stale: bool,
+    tree_git_busy: bool,
     /// When the last marker diff started (debounce while typing).
     git_marks_at: std::time::Instant,
     title_cache: String,
@@ -432,6 +469,12 @@ impl App {
             bg_rx,
             waker: window::Waker::new(hwnd),
             git: None,
+            agent: None,
+            agent_open: false,
+            agent_gen: 0,
+            tree_git: None,
+            tree_git_stale: true,
+            tree_git_busy: false,
             git_marks_at: std::time::Instant::now(),
             title_cache: String::new(),
             first_frame: false,
@@ -558,6 +601,23 @@ impl App {
                     }
                 }
                 Bg::Git(reply) => self.git_reply(reply),
+                Bg::Agent(msg) => self.agent_msg(msg),
+                Bg::TreeStatus { folder, entries } => {
+                    self.tree_git_busy = false;
+                    let mut files = std::collections::HashMap::new();
+                    let mut dirs = std::collections::HashSet::new();
+                    for (p, c) in entries {
+                        let mut d = p.parent();
+                        while let Some(dir) = d {
+                            if !dir.starts_with(&folder) || !dirs.insert(dir.to_path_buf()) {
+                                break;
+                            }
+                            d = dir.parent();
+                        }
+                        files.insert(p, c);
+                    }
+                    self.tree_git = Some((folder, files, dirs));
+                }
             }
         }
         self.update_git(host);
@@ -567,6 +627,15 @@ impl App {
     /// Keep change markers of the visible documents current: fetch the
     /// HEAD version once per file, re-diff after edits (debounced).
     fn update_git(&mut self, host: &mut Host) {
+        // Rail: one `git status` for the open folder when something moved.
+        if let Some(root) = self.folder.as_ref().map(|f| f.root.clone()) {
+            let other_root = self.tree_git.as_ref().map(|t| t.0 != root).unwrap_or(true);
+            if (self.tree_git_stale || other_root) && !self.tree_git_busy {
+                self.tree_git_stale = false;
+                self.tree_git_busy = true;
+                git::fetch_tree_status(root, self.bg_tx.clone(), self.waker);
+            }
+        }
         let mut visible = vec![self.active];
         if let Some(sp) = &self.split {
             if let Some(oi) = self.docs.iter().position(|d| d.id == sp.other) {
@@ -791,6 +860,7 @@ impl App {
     fn save_to(&mut self, host: &Host, i: usize, path: &Path) -> bool {
         match self.docs[i].save_to(path) {
             Ok(()) => {
+                self.tree_git_stale = true;
                 self.set_status(format!("Saved {}", path.display()));
                 host.set_timer(TIMER_STATUS, 3000);
                 if session::is_settings_file(path) {
@@ -913,11 +983,13 @@ impl App {
     fn on_close_requested(&mut self) -> bool {
         if self.settings.restore_session {
             self.persist_now();
+            self.agent = None; // ends the agent's process tree
             return true;
         }
         let dirty = self.docs.iter().filter(|d| d.is_dirty()).count();
         if dirty == 0 {
             self.persist_now();
+            self.agent = None;
             return true;
         }
         self.prompt = Some(Prompt {
@@ -961,6 +1033,7 @@ impl App {
         for d in &mut self.docs {
             d.git_requested = false;
         }
+        self.tree_git_stale = true;
         let mut reloaded = Vec::new();
         let mut conflicts = Vec::new();
         for d in &mut self.docs {
@@ -1060,7 +1133,11 @@ impl App {
                 host.invalidate();
             }
         }
-        let indexing = self.folder.as_ref().is_some_and(|f| f.indexing());
+        if self.agent_popup_loading() {
+            self.agent_refresh_popup();
+            host.invalidate();
+        }
+        let indexing = self.folder.as_ref().is_some_and(|f| f.indexing()) || self.agent_popup_loading();
         let Some(rx) = &self.folder_search else {
             if !indexing {
                 host.kill_timer(TIMER_JOB);
@@ -1673,6 +1750,13 @@ impl App {
             }
             GotoSymbol => self.open_bar("@"),
             SourceControl => self.open_git(),
+            Agent => {
+                if self.agent_open {
+                    self.close_agent();
+                } else {
+                    self.open_agent();
+                }
+            }
             ToggleSecrets => {
                 self.settings.mask_secrets = !self.settings.mask_secrets;
                 self.settings.save();
@@ -1887,7 +1971,7 @@ impl Handler for App {
         self.fix_split();
         self.paint_frame(host);
         self.update_git(host);
-        if self.folder.as_ref().is_some_and(|f| f.indexing()) {
+        if self.folder.as_ref().is_some_and(|f| f.indexing()) || self.agent_popup_loading() {
             host.set_timer(TIMER_JOB, 60);
         }
     }
@@ -2039,7 +2123,10 @@ impl App {
                 host.invalidate();
                 return close;
             }
-            Event::SessionEnding => self.persist_now(),
+            Event::SessionEnding => {
+                self.persist_now();
+                self.agent = None;
+            }
         }
         true
     }
@@ -2089,6 +2176,10 @@ impl App {
             let area = self.content_rect();
             self.paint_git(area);
         }
+        if self.agent_open && self.agent.is_some() {
+            let area = self.content_rect();
+            self.paint_agent(area);
+        }
 
         // No bands: text flows to the edges and softly fades out under the
         // floating chips.
@@ -2096,7 +2187,7 @@ impl App {
         let bg = self.theme.editor_bg;
         let mut shelves: Vec<(f32, f32)> = self.other_shelf.into_iter().collect();
         let av = &self.docs[self.active].editor.view;
-        if !av.sticky.is_empty() && self.picker.is_none() && self.git.is_none() && !self.docs[self.active].welcome {
+        if !av.sticky.is_empty() && self.picker.is_none() && self.git.is_none() && !self.agent_open && !self.docs[self.active].welcome {
             shelves.push((av.rect.x, av.rect.right()));
         }
         shelves.sort_by(|a, b| a.0.total_cmp(&b.0));

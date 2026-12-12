@@ -237,6 +237,7 @@ impl App {
         };
         self.picker = Some(Picker::new(mode, start, name, extra));
         self.git = None;
+        self.agent_open = false;
         self.focus = Focus::Picker;
         self.close_bar();
         self.menu = None;

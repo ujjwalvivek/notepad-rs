@@ -74,6 +74,17 @@ everything else one gesture away.
   style keys in any syntax, URL passwords and random-looking strings are
   drawn as a fixed 8-dot chip (the length stays hidden too), so screen
   sharing an `.env` is safe.
+- **Lite git:** `Ctrl+Shift+G` (or the branch chip in the footer) opens
+  source control in place of the text: stage / unstage, diffs, commit,
+  branch switch / create, pull, push. Change bars in the gutter, status
+  letters in the rail. Uses your installed `git`.
+- **Agents:** `Ctrl+Shift+A` opens Claude Code or opencode as a full page
+  over the Agent Client Protocol. A composer with `@file` mentions and
+  `/commands`, a session panel (activity, context use, plan, files
+  changed), permission prompts, and Keep / Revert for every file the agent
+  wrote. Agents are command lines in `settings.ini`
+  (`agent.claude = npx -y @agentclientprotocol/claude-agent-acp`,
+  `agent.opencode = opencode acp`).
 - **Logs:** `follow` in the footer (or *Follow File*) tails a growing file
   like `tail -f`; errors and warnings are colored.
 - **Small comforts:** *Format / Minify JSON*; `F5` inserts the time and
@@ -85,7 +96,7 @@ everything else one gesture away.
 
 | | |
 | --- | --- |
-| Anywhere | `Ctrl+K` / `Ctrl+P` go to file · `Ctrl+Shift+O` go to symbol · `Ctrl+Shift+P` commands · `Ctrl+B` pin rail · `Alt` menu · `Ctrl+,` settings |
+| Anywhere | `Ctrl+K` / `Ctrl+P` go to file · `Ctrl+Shift+O` go to symbol · `Ctrl+Shift+G` source control · `Ctrl+Shift+A` agent · `Ctrl+Shift+P` commands · `Ctrl+B` pin rail · `Alt` menu · `Ctrl+,` settings |
 | Files | `Ctrl+N` new · `Ctrl+O` open · `Ctrl+S` save · `Ctrl+Shift+S` save as · `Ctrl+W` close · `Ctrl+Shift+T` reopen closed · `Ctrl+Tab` next |
 | Find | `Ctrl+F` find · `Ctrl+H` replace · `F3` / `Shift+F3` next/prev · `Alt+C/W/R` case/word/regex · `Ctrl+G` go to line |
 | Multi-cursor | `Ctrl+D` next occurrence · `Ctrl+Shift+L` all occurrences · `Ctrl+Alt+↑/↓` add caret · `Esc` single caret |
