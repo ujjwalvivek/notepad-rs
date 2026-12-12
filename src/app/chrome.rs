@@ -257,17 +257,27 @@ impl App {
         }
         // Terminal: icon chip, always there (leading room for the icon).
         let term_chip = self.term_chip();
-        items.insert(0, (if term_chip.0.is_empty() { "   ".to_string() } else { format!("     {}", term_chip.0) }, StatusItem::Terminal));
+        items.insert(0, (term_chip.0.clone(), StatusItem::Terminal));
         if let Some((_, branch)) = &doc.git_branch {
-            // Leading room for the branch icon drawn in the chip.
-            items.push((format!("     {branch}"), StatusItem::Branch));
+            items.push((branch.clone(), StatusItem::Branch));
         }
         items.push((ed.lang.name.to_lowercase(), StatusItem::Language));
 
         // Each item is its own hand-drawn chip, like the header.
         let mut x = band.right() - 14.0;
         for (k, (label, target)) in items.into_iter().rev().enumerate() {
-            let w = self.gfx.measure(&label, Font::UiSmall) + 16.0;
+            // Icon chips: icon, a fixed gap, then the text (or the icon alone).
+            let icon = match target {
+                StatusItem::Branch => Some(Icon::Branch),
+                StatusItem::Terminal => Some(Icon::Terminal),
+                _ => None,
+            };
+            let text_w = if label.is_empty() { 0.0 } else { self.gfx.measure(&label, Font::UiSmall) };
+            let w = match icon {
+                Some(_) if label.is_empty() => 28.0,
+                Some(_) => text_w + 16.0 + 17.0,
+                None => text_w + 16.0,
+            };
             x -= w;
             let r = Rect::new(x, self.size.1 - 7.0 - 22.0, w, 22.0);
             let hot = self.hovered(r) && target != StatusItem::Info;
@@ -285,13 +295,16 @@ impl App {
             } else {
                 t.text_dim
             };
-            self.gfx.text(&label, Font::UiSmall, r, ink, Align::Center);
-            if target == StatusItem::Branch {
-                self.gfx.icon(Icon::Branch, Rect::new(r.x + 8.0, r.y + 5.0, 12.0, 12.0), ink, 1.0);
-            }
-            if target == StatusItem::Terminal {
-                let x = if term_chip.0.is_empty() { r.x + (r.w - 12.0) / 2.0 } else { r.x + 8.0 };
-                self.gfx.icon(Icon::Terminal, Rect::new(x, r.y + 5.0, 12.0, 12.0), ink, 1.0);
+            match icon {
+                Some(ic) => {
+                    // Centered on the text's x-height, not the line box.
+                    let ix = if label.is_empty() { r.x + (r.w - 12.0) / 2.0 } else { r.x + 8.0 };
+                    self.gfx.icon(ic, Rect::new(ix, r.y + 6.0, 12.0, 12.0), ink, 1.0);
+                    if !label.is_empty() {
+                        self.gfx.text(&label, Font::UiSmall, Rect::new(r.x + 25.0, r.y, text_w + 2.0, r.h), ink, Align::Left);
+                    }
+                }
+                None => self.gfx.text(&label, Font::UiSmall, r, ink, Align::Center),
             }
             self.hits.push((r, Target::Status(target)));
             x -= 6.0;

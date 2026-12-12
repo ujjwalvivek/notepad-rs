@@ -541,7 +541,7 @@ impl App {
             // Prompt rows: a soft tint (like the editor's current line)
             // marks where each command starts; no rules.
             if line.mark.is_some() {
-                gfx.fill(Rect::new(grid.x - 2.0, ry, grid.w + 4.0, lh), t.active_line);
+                gfx.fill(Rect::new(body.x + TINT_INSET, ry, body.w - TINT_INSET * 2.0, lh), t.active_line);
             }
             // Backgrounds, in runs.
             let mut c0 = 0;
@@ -648,7 +648,7 @@ impl App {
                     let label = parts.join("  ·  ");
                     let w = gfx.measure(&label, Font::UiSmall) + 16.0;
                     let used = cells.iter().rposition(|c| c.c != ' ' && c.c != '\0').map(|c| c + 1).unwrap_or(0) as f32 * adv;
-                    let cr = Rect::new(grid.right() - w, ry + 1.0, w, lh - 2.0);
+                    let cr = Rect::new(body.right() - TINT_INSET - 3.0 - w, ry + 1.0, w, lh - 2.0);
                     if grid.x + used + 12.0 < cr.x {
                         let failed = m.exit.map(|c| c != 0).unwrap_or(false);
                         gfx.sketch_rect(cr, if failed { t.danger.alpha(0.6) } else { t.border_strong }, 1.0, (id % 89) as u32);
@@ -729,6 +729,8 @@ fn fmt_ms(ms: u32) -> String {
 }
 
 const PAD_X: f32 = 14.0;
+/// Prompt-row tint: the same gap from both sides of the box.
+const TINT_INSET: f32 = 12.0;
 const PAD_Y: f32 = 10.0;
 
 fn term_body(area: Rect) -> Rect {
