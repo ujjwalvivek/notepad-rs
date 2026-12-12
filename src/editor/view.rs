@@ -207,7 +207,8 @@ impl Editor {
     pub fn layout_view(&mut self, gfx: &Gfx, rect: Rect) {
         let digits = (self.buffer.len_lines().max(1) as f32).log10().floor() as usize + 1;
         let num_w = digits.max(3) as f32 * gfx.adv;
-        let gutter_w = (10.0 + num_w + 8.0 + 16.0).round();
+        // Bookmark lane 10 + numbers + 4 slack + 8 gap + fold lane 18.
+        let gutter_w = (10.0 + num_w + 4.0 + 8.0 + 18.0).round();
         let text_w = (rect.w - gutter_w - SCROLLBAR_W).max(10.0);
         if self.view.text_w != text_w && self.wrap {
             self.view.cache.clear();

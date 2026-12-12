@@ -50,7 +50,7 @@ struct TableLaid {
 }
 
 pub struct Cache {
-    key: (u64, u32, bool, u64),
+    key: (u64, u64, u32, bool, u64),
     blocks: Vec<Laid>,
     total_h: f32,
 }
@@ -370,15 +370,27 @@ fn styled(gfx: &Gfx, theme: &Theme, src: &str, width: f32, bold: bool) -> (IDWri
 /// Columns sized to content, shrunk proportionally to fit `width`.
 fn layout_table(gfx: &Gfx, theme: &Theme, rows: &[Vec<String>], header: bool, width: f32) -> TableLaid {
     let ncols = rows.iter().map(|r| r.len()).max().unwrap_or(0).max(1);
+    // Natural width (whole cell on one line) and minimum width (its longest
+    // word): columns never break inside a word; spare room is shared out.
     let mut natural = vec![40.0f32; ncols];
+    let mut minimum = vec![32.0f32; ncols];
     for row in rows {
         for (c, cell) in row.iter().enumerate() {
             let (plain, _) = inline(cell);
             natural[c] = natural[c].max(gfx.measure(&plain, Font::Ui) * 1.1 + 18.0);
+            let longest = plain.split_whitespace().map(|w| gfx.measure(w, Font::Ui) * 1.1 + 18.0).fold(0.0f32, f32::max);
+            minimum[c] = minimum[c].max(longest.min(220.0));
         }
     }
-    let total: f32 = natural.iter().sum();
-    let cols: Vec<f32> = if total > width { natural.iter().map(|w| (w * width / total).max(48.0)).collect() } else { natural };
+    let (sum_nat, sum_min): (f32, f32) = (natural.iter().sum(), minimum.iter().sum());
+    let cols: Vec<f32> = if sum_nat <= width {
+        natural
+    } else if sum_min >= width {
+        minimum
+    } else {
+        let k = (width - sum_min) / (sum_nat - sum_min).max(1.0);
+        natural.iter().zip(&minimum).map(|(n, m)| m + (n - m) * k).collect()
+    };
     let laid = rows
         .iter()
         .enumerate()
@@ -399,8 +411,10 @@ fn layout_table(gfx: &Gfx, theme: &Theme, rows: &[Vec<String>], header: bool, wi
 }
 
 impl Cache {
-    pub fn build(gfx: &Gfx, theme: &Theme, text: &str, width: f32, version: u64, base: Option<&std::path::Path>) -> Cache {
-        let key = (version, width.to_bits(), theme.dark, gfx.generation());
+    pub fn build(gfx: &Gfx, theme: &Theme, text: &str, width: f32, doc: u64, version: u64, base: Option<&std::path::Path>) -> Cache {
+        // The document is part of the key: every freshly opened file starts
+        // at version 1, so version alone would reuse another file's preview.
+        let key = (doc, version, width.to_bits(), theme.dark, gfx.generation());
         let mono = HSTRING::from("Cascadia Mono");
         let mut blocks = Vec::new();
         let mut y = 0.0f32;
@@ -530,8 +544,8 @@ impl Cache {
         Cache { key, blocks, total_h: y + 40.0 }
     }
 
-    pub fn valid(&self, gfx: &Gfx, theme: &Theme, width: f32, version: u64) -> bool {
-        self.key == (version, width.to_bits(), theme.dark, gfx.generation())
+    pub fn valid(&self, gfx: &Gfx, theme: &Theme, width: f32, doc: u64, version: u64) -> bool {
+        self.key == (doc, version, width.to_bits(), theme.dark, gfx.generation())
     }
 
     pub fn total_height(&self) -> f32 {

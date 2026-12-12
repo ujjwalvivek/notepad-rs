@@ -17,7 +17,7 @@ use crate::platform::window::{Hit, Host};
 const LIGHT: f32 = 12.0;
 const LIGHT_HIT_W: f32 = 30.0;
 const RAIL_ROW_H: f32 = 30.0;
-const SECTION_H: f32 = 26.0;
+const SECTION_H: f32 = 30.0;
 
 /// Squared traffic lights, muted to sit with the ink look.
 const LIGHT_MIN: Color = rgb(0xD9A43A);
@@ -64,7 +64,11 @@ impl App {
         let pill_x = lights_x - pill_w - 10.0;
         let md = self.docs[self.active].editor.lang.id == "markdown" && !self.docs[self.active].read_only();
         let chips_left = if md { pill_x - 36.0 } else { pill_x };
+        let alt_strip = self.alt_menu || matches!(self.menu.as_ref().map(|m| m.kind), Some(MenuKind::Bar(_)));
         for (k, (pane, di, focused)) in crumbs.into_iter().enumerate() {
+            if k == 0 && alt_strip {
+                continue; // the breadcrumb becomes the menu (paint_alt_menu)
+            }
             let doc = &self.docs[di];
             let name = doc.title();
             let dir = doc.path.as_ref().map(|p| parent_name(p)).filter(|d| !d.is_empty());
@@ -79,7 +83,8 @@ impl App {
             let box_x = pane.x + 10.0;
             let max_name = (max_right - box_x - 20.0 - lead - dot_w - cw - 40.0).max(20.0);
             let nw = self.gfx.measure(&name, Font::UiStrong).min(max_name);
-            let box_w = 10.0 + lead + nw + 6.0 + dot_w + cw + 6.0;
+            let close_w = if self.split.is_some() { 22.0 } else { 0.0 };
+            let box_w = 10.0 + lead + nw + 6.0 + dot_w + cw + 6.0 + close_w;
             let boxr = Rect::new(box_x, HEADER_H / 2.0 - 11.0, box_w, 22.0);
             let hot = self.hovered(boxr) || (k == 0 && self.rail_open);
             self.gfx.fill(boxr, if hot { t.hover } else { t.editor_bg });
@@ -102,13 +107,14 @@ impl App {
                 self.gfx.text(c, Font::UiSmall, Rect::new(x, 0.0, cw, HEADER_H), if hot { t.text_muted } else { t.text_dim }, Align::Left);
             }
             self.hits.push((boxr, Target::Crumb));
-            let x = boxr.right();
-            // Split: each pane can be closed from its breadcrumb.
+            // Split: each pane closes from inside its own chip.
             if self.split.is_some() {
-                let b = Rect::new(x + 8.0, HEADER_H / 2.0 - 10.0, 20.0, 20.0);
-                let hot = self.hovered(b);
-                self.gfx.fill(b, if hot { t.hover } else { t.editor_bg });
-                self.gfx.icon(Icon::Close, b.inset(5.5, 5.5), if hot { t.text } else { t.text_dim }, 1.0);
+                let b = Rect::new(boxr.right() - 22.0, boxr.y + 2.0, 18.0, 18.0);
+                let bh = self.hovered(b);
+                if bh {
+                    self.gfx.fill(b, t.active);
+                }
+                self.gfx.icon(Icon::Close, b.inset(5.0, 5.0), if bh { t.text } else { t.text_dim }, 1.0);
                 self.hits.push((b, Target::PaneClose(!focused)));
             }
         }
@@ -116,13 +122,19 @@ impl App {
         // Markdown preview pane label.
         if self.preview_active() {
             if let Some((prect, _)) = self.pane_rects().1 {
-                self.gfx.text("Preview", Font::UiStrong, Rect::new(prect.x + 16.0, 0.0, 80.0, HEADER_H), t.text_muted, Align::Left);
-                let b = Rect::new(prect.x + 16.0 + self.gfx.measure("Preview", Font::UiStrong) + 8.0, HEADER_H / 2.0 - 10.0, 20.0, 20.0);
+                // Preview gets the same chip as a breadcrumb: eye, label, x.
+                let lw = self.gfx.measure("Preview", Font::UiStrong);
+                let chip = Rect::new(prect.x + 10.0, HEADER_H / 2.0 - 11.0, 10.0 + 16.0 + 6.0 + lw + 6.0 + 22.0, 22.0);
+                self.gfx.fill(chip, t.editor_bg);
+                self.gfx.sketch_rect(chip, t.border_strong, 1.0, 17);
+                self.gfx.icon(Icon::Eye, Rect::new(chip.x + 9.0, chip.y + 4.0, 14.0, 14.0), t.accent, 1.0);
+                self.gfx.text("Preview", Font::UiStrong, Rect::new(chip.x + 32.0, 0.0, lw, HEADER_H), t.text_muted, Align::Left);
+                let b = Rect::new(chip.right() - 22.0, chip.y + 2.0, 18.0, 18.0);
                 let hot = self.hovered(b);
                 if hot {
-                    self.gfx.fill(b, t.hover);
+                    self.gfx.fill(b, t.active);
                 }
-                self.gfx.icon(Icon::Close, b.inset(5.5, 5.5), if hot { t.text } else { t.text_dim }, 1.0);
+                self.gfx.icon(Icon::Close, b.inset(5.0, 5.0), if hot { t.text } else { t.text_dim }, 1.0);
                 self.hits.push((b, Target::PreviewClose));
             }
         }
@@ -240,7 +252,7 @@ impl App {
         for (k, (label, target)) in items.into_iter().rev().enumerate() {
             let w = self.gfx.measure(&label, Font::UiSmall) + 16.0;
             x -= w;
-            let r = Rect::new(x, band.y + 3.0, w, band.h - 7.0);
+            let r = Rect::new(x, self.size.1 - 7.0 - 22.0, w, 22.0);
             let hot = self.hovered(r) && target != StatusItem::Info;
             self.gfx.fill(r, if hot { t.hover } else { t.editor_bg });
             self.gfx.sketch_rect(r, if hot { t.text_muted } else { t.border_strong }, 1.0, 41 + k as u32);
@@ -250,7 +262,7 @@ impl App {
         }
         if let Some(msg) = self.status.clone() {
             let w = (self.gfx.measure(&msg, Font::UiSmall) + 16.0).min((x - band.x - 24.0).max(0.0));
-            let toast = Rect::new(band.x + 10.0, band.y + 3.0, w, band.h - 7.0);
+            let toast = Rect::new(band.x + 10.0, self.size.1 - 7.0 - 22.0, w, 22.0);
             self.gfx.fill(toast, t.editor_bg);
             self.gfx.sketch_rect(toast, t.border_strong, 1.0, 40);
             self.gfx.text(&msg, Font::UiSmall, toast.inset(8.0, 0.0), t.text_muted, Align::Left);
@@ -268,10 +280,12 @@ impl App {
             Some(MenuKind::Bar(b)) => Some(b),
             _ => None,
         };
-        let x0 = self.content_rect().x + 10.0;
+        // The breadcrumb chip turns into the menu, in place.
+        let x0 = self.pane_rects().0.x + 10.0;
         let widths: Vec<f32> = MENU_BAR.iter().map(|(n, _)| self.gfx.measure(n, Font::Ui) + 18.0).collect();
-        let strip = Rect::new(x0, 5.0, widths.iter().sum::<f32>() + 8.0, HEADER_H - 10.0);
-        self.panel(strip);
+        let strip = Rect::new(x0, HEADER_H / 2.0 - 11.0, widths.iter().sum::<f32>() + 8.0, 22.0);
+        self.gfx.fill(strip, t.editor_bg);
+        self.gfx.sketch_rect(strip, t.accent.alpha(0.6), 1.0, 5);
         let mut x = strip.x + 4.0;
         for (i, (name, _)) in MENU_BAR.iter().enumerate() {
             let r = Rect::new(x, strip.y + 2.0, widths[i], strip.h - 4.0);
@@ -280,7 +294,7 @@ impl App {
             } else if self.hovered(r) {
                 self.gfx.fill(r, t.hover);
             }
-            self.gfx.text(name, Font::Ui, r, t.text, Align::Center);
+            self.gfx.text(name, Font::Ui, r, if open == Some(i) { t.text } else { t.text_muted }, Align::Center);
             self.hits.push((r, Target::MenuBar(i)));
             x += widths[i];
         }
@@ -399,16 +413,26 @@ impl App {
     /// Big, quiet branding in the rail's free space (only when there's room).
     fn paint_rail_brand(&mut self, content_end: f32, h: f32) {
         let t = self.theme.clone();
-        let block_h = 84.0 + 14.0 + 40.0 + 20.0 + 18.0 + 24.0;
+        let block_h = 64.0 + 12.0 + 40.0 + 10.0 + 34.0 + 10.0 + 22.0 + 30.0;
         if h - content_end < block_h + 24.0 {
             return;
         }
         let top = h - block_h;
-        self.gfx.push_fade(0.55, 0.0, 0.0);
-        self.gfx.draw_bgra(BRAND, Rect::new((RAIL_W - 84.0) / 2.0, top, 84.0, 84.0));
-        self.gfx.text("notepad-rs", Font::Display, Rect::new(0.0, top + 96.0, RAIL_W, 40.0), t.text_muted, Align::Center);
-        self.gfx.text("a mini Notepad++ · a very lite Zed", Font::UiSmall, Rect::new(0.0, top + 138.0, RAIL_W, 18.0), t.text_dim, Align::Center);
-        self.gfx.text(&format!("v{}", env!("CARGO_PKG_VERSION")), Font::UiSmall, Rect::new(0.0, top + 156.0, RAIL_W, 18.0), t.text_dim, Align::Center);
+        let cx = RAIL_W / 2.0;
+        self.gfx.push_fade(0.8, 0.0, 0.0);
+        self.gfx.draw_bgra(BRAND, Rect::new(cx - 32.0, top, 64.0, 64.0));
+        let wy = top + 76.0;
+        self.gfx.text("notepad-rs", Font::Display, Rect::new(0.0, wy, RAIL_W, 40.0), t.text_muted, Align::Center);
+        // Hand-drawn orange stroke under the wordmark.
+        let ww = self.gfx.measure("notepad-rs", Font::Display);
+        self.gfx.sketch_line(cx - ww / 2.0 + 6.0, cx + ww / 2.0 - 6.0, wy + 42.0, t.accent.alpha(0.75), 1.8, 77);
+        self.gfx.text("a mini Notepad++", Font::UiSmall, Rect::new(0.0, wy + 52.0, RAIL_W, 16.0), t.text_dim, Align::Center);
+        self.gfx.text("a very lite Zed", Font::UiSmall, Rect::new(0.0, wy + 68.0, RAIL_W, 16.0), t.text_dim, Align::Center);
+        let v = format!("v{}", env!("CARGO_PKG_VERSION"));
+        let vw = self.gfx.measure(&v, Font::UiSmall) + 16.0;
+        let vr = Rect::new(cx - vw / 2.0, wy + 94.0, vw, 20.0);
+        self.gfx.sketch_rect(vr, t.border_strong, 1.0, 78);
+        self.gfx.text(&v, Font::UiSmall, vr, t.text_dim, Align::Center);
         self.gfx.pop_fade();
     }
 
@@ -416,23 +440,30 @@ impl App {
     /// y below it.
     fn rail_section_header(&mut self, y: f32, label: &str, collapsed: bool, section: u8, buttons: &[(Icon, Target)]) -> f32 {
         let t = self.theme.clone();
-        let r = Rect::new(6.0, y, RAIL_W - 12.0, SECTION_H);
+        // A chip like the header's: icon, label, actions inside.
+        let r = Rect::new(14.0, y + 3.0, RAIL_W - 28.0, 24.0);
         let hot = self.hovered(r);
-        self.gfx.icon(if collapsed { Icon::ChevronRight } else { Icon::ChevronDown }, Rect::new(r.x + 6.0, r.y + 8.0, 10.0, 10.0), t.text_dim, 1.0);
-        self.gfx.text(label, Font::UiSmall, Rect::new(r.x + 22.0, r.y, r.w - 80.0, r.h), if hot { t.text_muted } else { t.text_dim }, Align::Left);
+        self.gfx.fill(r, if hot { t.hover } else { t.rail_bg });
+        self.gfx.sketch_rect(r, if hot { t.text_muted } else { t.border_strong }, 1.0, 50 + section as u32);
+        let icon = match (section, collapsed) {
+            (0, _) => Icon::Files,
+            (_, false) => Icon::FolderOpen,
+            (_, true) => Icon::Folder,
+        };
+        let ink = if collapsed { t.text_dim } else { t.text_muted };
+        self.gfx.icon(icon, Rect::new(r.x + 8.0, r.y + 5.0, 14.0, 14.0), ink, 1.0);
+        self.gfx.text(label, Font::UiSmall, Rect::new(r.x + 30.0, r.y, r.w - 90.0, r.h), if hot { t.text } else { ink }, Align::Left);
         self.hits.push((r, Target::RailSection(section)));
-        let mut bx = r.right() - 24.0;
+        let mut bx = r.right() - 22.0;
         for (icon, target) in buttons.iter().rev() {
-            let b = Rect::new(bx, r.y + 3.0, 20.0, 20.0);
+            let b = Rect::new(bx, r.y + 3.0, 18.0, 18.0);
             let bh = self.hovered(b);
             if bh {
-                self.gfx.fill(b, t.hover);
+                self.gfx.fill(b, t.active);
             }
-            if hot || bh {
-                self.gfx.icon(*icon, b.inset(4.5, 4.5), if bh { t.text } else { t.text_muted }, 1.0);
-            }
+            self.gfx.icon(*icon, b.inset(4.0, 4.0), if bh { t.text } else if hot { t.text_muted } else { t.text_dim }, 1.0);
             self.hits.push((b, *target));
-            bx -= 22.0;
+            bx -= 20.0;
         }
         y + SECTION_H
     }
@@ -516,10 +547,13 @@ impl App {
                     } else if hot || dragging {
                         self.gfx.fill(r, t.hover);
                     }
+                    let ink = if active { t.text } else { t.text_muted };
+                    self.gfx.icon(Icon::File, Rect::new(r.x + 10.0, r.y + 8.0, 14.0, 14.0), if active { t.text_muted } else { t.text_dim }, 1.0);
                     if doc.is_dirty() {
-                        self.gfx.fill_round(Rect::new(r.x + 10.0, r.y + r.h / 2.0 - 3.0, 6.0, 6.0), 3.0, if active { t.text } else { t.text_muted });
+                        // Unsaved: a small accent badge on the file icon.
+                        self.gfx.fill_round(Rect::new(r.x + 20.0, r.y + 6.0, 6.0, 6.0), 3.0, t.accent);
                     }
-                    self.gfx.text(&doc.title(), Font::Ui, Rect::new(r.x + 24.0, r.y, r.w - 110.0, r.h), if active { t.text } else { t.text_muted }, Align::Left);
+                    self.gfx.text(&doc.title(), Font::Ui, Rect::new(r.x + 32.0, r.y, r.w - 118.0, r.h), ink, Align::Left);
                     let close = Rect::new(r.right() - 26.0, r.y + 5.0, 20.0, 20.0);
                     if hot {
                         let ch = self.hovered(close);
@@ -599,13 +633,15 @@ impl App {
                 self.gfx.fill(r, t.hover);
             }
             let x = r.x + 8.0 + row.depth as f32 * 14.0;
-            if row.is_dir {
-                let chev = if row.expanded { Icon::ChevronDown } else { Icon::ChevronRight };
-                self.gfx.icon(chev, Rect::new(x, r.y + 8.0, 10.0, 10.0), t.text_dim, 1.0);
-            }
+            let icon = match (row.is_dir, row.expanded) {
+                (true, true) => Icon::FolderOpen,
+                (true, false) => Icon::Folder,
+                _ => Icon::File,
+            };
+            self.gfx.icon(icon, Rect::new(x, r.y + 6.0, 14.0, 14.0), if row.is_dir { t.text_muted } else { t.text_dim }, 1.0);
             let label = row.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let color = if current || hot { t.text } else { t.text_muted };
-            let label_x = if filtering { x } else { x + 16.0 };
+            let label_x = x + 22.0;
             self.gfx.text(&label, Font::Ui, Rect::new(label_x, r.y, r.right() - label_x - 90.0, r.h), color, Align::Left);
             if filtering {
                 let rel = row.path.parent().and_then(|p| p.strip_prefix(&root).ok()).map(|p| p.display().to_string()).unwrap_or_default();

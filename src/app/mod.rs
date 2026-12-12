@@ -39,7 +39,7 @@ use session::{Session, Settings, TabState};
 
 /// Canvas bands (same color as the text, no borders).
 pub const HEADER_H: f32 = 36.0;
-pub const FOOTER_H: f32 = 26.0;
+pub const FOOTER_H: f32 = 36.0;
 /// Open-files rail width.
 pub const RAIL_W: f32 = 252.0;
 
@@ -997,15 +997,18 @@ impl App {
     }
 
     fn paint_preview(&mut self, rect: Rect) {
-        self.gfx.fill(rect, self.theme.editor_bg);
+        // Like the editor, the preview flows under the floating chips.
+        let full = Rect::new(rect.x, rect.y - HEADER_H, rect.w, rect.h + HEADER_H + FOOTER_H);
+        self.gfx.fill(full, self.theme.editor_bg);
         let i = self.active;
+        let doc_id = self.docs[i].id;
         let version = self.docs[i].editor.buffer.version();
         let width = (rect.w - 56.0).max(80.0);
-        let valid = self.md_cache.as_ref().map(|c| c.valid(&self.gfx, &self.theme, width, version)).unwrap_or(false);
+        let valid = self.md_cache.as_ref().map(|c| c.valid(&self.gfx, &self.theme, width, doc_id, version)).unwrap_or(false);
         if !valid {
             let text = self.docs[i].editor.buffer.rope.to_string();
             let base = self.docs[i].path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf));
-            self.md_cache = Some(markdown::Cache::build(&self.gfx, &self.theme, &text, width, version, base.as_deref()));
+            self.md_cache = Some(markdown::Cache::build(&self.gfx, &self.theme, &text, width, doc_id, version, base.as_deref()));
         }
         // Follow the editor's scroll position.
         let ed = &self.docs[i].editor;
@@ -1013,7 +1016,7 @@ impl App {
         let frac = (ed.display_index(ed.scroll.line) as f32 / span as f32).clamp(0.0, 1.0);
         let cache = self.md_cache.as_ref().unwrap();
         let scroll = frac * (cache.total_height() - rect.h).max(0.0);
-        let links = cache.paint(&self.gfx, &self.theme, rect, scroll);
+        let links = cache.paint(&self.gfx, &self.theme, full, scroll - HEADER_H);
         self.preview_links.clear();
         for (r, url) in links {
             self.hits.push((r, Target::PreviewLink(self.preview_links.len())));
