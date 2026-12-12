@@ -764,6 +764,49 @@ impl Editor {
         self.apply(edits, after, EditKind::Other);
     }
 
+    /// Replace each selection with `f(text)`, selecting the result. Empty
+    /// selections take the word under the caret when `word` is set.
+    /// Returns false (and changes nothing) if `f` refused any selection.
+    pub fn transform_selections(&mut self, word: bool, f: impl Fn(&str) -> Option<String>) -> bool {
+        let rope = self.buffer.rope.clone();
+        let mut ranges: Vec<(usize, Range<usize>)> = Vec::new();
+        for (i, s) in self.sels.iter().enumerate() {
+            let r = if s.is_empty() && word { self.word_at(s.head) } else { s.range() };
+            if r.start < r.end {
+                ranges.push((i, r));
+            }
+        }
+        if ranges.is_empty() {
+            return true;
+        }
+        let mut edits: Vec<(Range<usize>, String)> = Vec::with_capacity(ranges.len());
+        for (_, r) in &ranges {
+            match f(&rope.slice(r.clone()).to_string()) {
+                Some(t) => edits.push((r.clone(), t)),
+                None => return false,
+            }
+        }
+        // New selections cover the replaced text (positions shift by the
+        // length changes of the edits before them).
+        let mut delta: isize = 0;
+        let mut after = self.sels.clone();
+        for ((i, r), (_, t)) in ranges.iter().zip(&edits) {
+            let start = (r.start as isize + delta) as usize;
+            let len = t.chars().count();
+            let back = self.sels[*i].head < self.sels[*i].anchor;
+            after[*i] = if back { Selection::new(start + len, start) } else { Selection::new(start, start + len) };
+            delta += len as isize - (r.end - r.start) as isize;
+        }
+        // Carets with no edit keep their place, shifted.
+        for (i, s) in self.sels.iter().enumerate() {
+            if !ranges.iter().any(|(k, _)| *k == i) {
+                after[i] = Selection::new(map_pos(s.anchor, &edits), map_pos(s.head, &edits));
+            }
+        }
+        self.apply(edits, after, EditKind::Other);
+        true
+    }
+
     pub fn trim_trailing_whitespace(&mut self) {
         let mut edits = Vec::new();
         for line in 0..self.buffer.len_lines() {

@@ -46,6 +46,8 @@ struct LineLayout {
     /// The secrets currently masked: (segment char range, UTF-16 start of
     /// its fixed-width placeholder in the layout).
     masks: Vec<(Range<usize>, u32)>,
+    /// Color swatches: (UTF-16 start of the 2-cell inlay, color).
+    swatches: Vec<(u32, Color)>,
     key: (u64, u32, u8),
 }
 
@@ -213,17 +215,30 @@ impl Editor {
             .map(|c| c.key == key && c.seg_start == seg_start && c.masks.iter().map(|m| &m.0).eq(hidden.iter()))
             .unwrap_or(false);
         if !valid {
+            // Color literals get a swatch inlay (2 cells) just before them.
+            let colors: Vec<(usize, Color)> = if crate::text::colors::wanted(self.lang.id) {
+                crate::text::colors::find(&text).into_iter().filter(|(c, ..)| !hidden.iter().any(|h| h.contains(c))).map(|(c, rgb, a)| (c, crate::gfx::rgba(rgb, a))).collect()
+            } else {
+                Vec::new()
+            };
+            let mut swatches = Vec::new();
             // Display text: each masked secret becomes MASK_CELLS spaces;
             // the char -> UTF-16 map routes the secret's columns to it.
             let mut masks = Vec::new();
-            let (display, mask_map) = if hidden.is_empty() {
+            let (display, mask_map) = if hidden.is_empty() && colors.is_empty() {
                 (std::borrow::Cow::Borrowed(text.as_str()), None)
             } else {
                 let chars: Vec<char> = text.chars().collect();
                 let mut out = String::with_capacity(text.len());
                 let mut map = Vec::with_capacity(chars.len() + 1);
-                let (mut u, mut c, mut h) = (0u32, 0usize, 0usize);
+                let (mut u, mut c, mut h, mut k) = (0u32, 0usize, 0usize, 0usize);
                 while c < chars.len() {
+                    if k < colors.len() && colors[k].0 == c {
+                        swatches.push((u, colors[k].1));
+                        out.push_str("  ");
+                        u += 2;
+                        k += 1;
+                    }
                     if h < hidden.len() && c == hidden[h].start {
                         let r = hidden[h].clone();
                         map.push(u);
@@ -268,7 +283,7 @@ impl Editor {
             gfx.set_color(&layout, 0, utf16.len() as u32, theme.editor_fg);
             self.view.cache.insert(
                 line,
-                LineLayout { secrets, masks, text, seg_start, layout, rows: count.max(1) as usize, u16_map, spans: Vec::new(), key, seg_chars },
+                LineLayout { secrets, masks, swatches, text, seg_start, layout, rows: count.max(1) as usize, u16_map, spans: Vec::new(), key, seg_chars },
             );
         }
         self.view.cache.get(&line).unwrap()
@@ -935,6 +950,7 @@ impl Editor {
                 self.paint_whitespace(gfx, theme, r, origin_x);
             }
             self.paint_secret_masks(gfx, theme, r, origin_x);
+            self.paint_swatches(gfx, theme, r, origin_x);
             if self.fold_at_line(r.line).is_some() {
                 let entry = self.view.cache.get(&r.line).unwrap();
                 let seg_x = entry.seg_start as f32 * gfx.adv;
@@ -1072,6 +1088,7 @@ impl Editor {
             gfx.draw_layout(&entry.layout, origin_x + seg_x, y, theme.editor_fg);
             gfx.pop_clip();
             self.paint_secret_masks(gfx, theme, &RowInfo { line: s.line, y, h: line_h }, origin_x);
+            self.paint_swatches(gfx, theme, &RowInfo { line: s.line, y, h: line_h }, origin_x);
             self.view.sticky.push((row, s.line));
         }
     }
@@ -1084,6 +1101,22 @@ impl Editor {
         }
         let chars: Vec<char> = entry.text.chars().collect();
         entry.secrets.iter().map(|r| secret_id(&chars[r.clone()].iter().collect::<String>())).collect()
+    }
+
+    /// A small filled square (hand-drawn edge) before each color literal.
+    fn paint_swatches(&mut self, gfx: &Gfx, theme: &Theme, r: &RowInfo, origin_x: f32) {
+        let Some(entry) = self.view.cache.get(&r.line) else { return };
+        let seg_x = entry.seg_start as f32 * gfx.adv;
+        let side = (gfx.line_h * 0.5).round().clamp(7.0, 11.0);
+        for (u, color) in &entry.swatches {
+            for m in hit_test_range(&entry.layout, *u, 1) {
+                let x = (origin_x + seg_x + m.left + (m.width - side) / 2.0).round();
+                let y = (r.y + m.top + (gfx.line_h - side) / 2.0).round();
+                let sq = Rect::new(x, y, side, side);
+                gfx.fill(sq, *color);
+                gfx.outline(sq, theme.text_dim.alpha(0.6));
+            }
+        }
     }
 
     /// Draw each masked secret's placeholder as a chip of square dots

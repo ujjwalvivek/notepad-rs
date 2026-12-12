@@ -205,16 +205,34 @@ impl App {
         let ed = &doc.editor;
         let (line, col) = ed.caret_line_col();
         let mut pos = format!("{}:{}", line + 1, col + 1);
+        // Selection stats: cursors, lines spanned, chars (and words for
+        // prose-sized selections), across every selection.
+        let chars = ed.selected_chars();
         if ed.sels.len() > 1 {
             pos.push_str(&format!(" · {} cursors", ed.sels.len()));
-        } else if ed.selected_chars() > 0 {
-            let chars = ed.selected_chars();
-            // Word count for prose selections (bounded work).
-            if chars < 200_000 {
+        }
+        if chars > 0 {
+            let rope = &ed.buffer.rope;
+            let lines: usize = ed
+                .sels
+                .iter()
+                .filter(|s| !s.is_empty())
+                .map(|s| {
+                    let a = rope.char_to_line(s.start());
+                    let b = rope.char_to_line(s.end());
+                    let b = if b > a && rope.line_to_char(b) == s.end() { b - 1 } else { b };
+                    b - a + 1
+                })
+                .sum();
+            if lines > 1 {
+                pos.push_str(&format!(" · {} lines", group(lines)));
+            }
+            pos.push_str(&format!(" · {} chars", group(chars)));
+            if ed.sels.len() == 1 && chars < 200_000 {
                 let words = ed.buffer.slice_string(ed.primary_sel().range()).split_whitespace().count();
-                pos.push_str(&format!(" · {chars} chars, {words} words"));
-            } else {
-                pos.push_str(&format!(" · {chars} chars"));
+                if words > 1 {
+                    pos.push_str(&format!(" · {} words", group(words)));
+                }
             }
         }
         let mut items: Vec<(String, StatusItem)> = vec![(pos, StatusItem::Position)];

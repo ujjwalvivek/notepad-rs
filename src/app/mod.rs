@@ -1572,7 +1572,7 @@ impl App {
             && matches!(
                 cmd,
                 Save | SaveAs | Undo | Redo | Cut | Paste | Find | Replace | FindNext | FindPrev | GotoLine | ToggleComment
-                    | DuplicateLine | DeleteLine | MoveLineUp | MoveLineDown | Indent | Outdent | UpperCase | LowerCase
+                    | DuplicateLine | DeleteLine | MoveLineUp | MoveLineDown | Indent | Outdent | UpperCase | LowerCase | TitleCase | SnakeCase | CamelCase | Base64Encode | Base64Decode | UrlEncode | UrlDecode
                     | TrimTrailing | SelectLine | SelectNextOccurrence | SelectAllOccurrences | AddCaretAbove | AddCaretBelow
                     | ToggleWrap | Fold | Unfold | FoldAll | UnfoldAll | ToggleBookmark | SetLanguage(_) | SetEol(_)
                     | SetEncoding(_) | SetIndent(..) | GotoSymbol | FormatJson | MinifyJson | InsertDateTime | ToggleFollow
@@ -1753,6 +1753,26 @@ impl App {
             Indent => self.doc_mut().editor.indent_lines(),
             Outdent => self.doc_mut().editor.outdent_lines(),
             UpperCase | LowerCase => self.doc_mut().editor.convert_case(cmd == UpperCase),
+            TitleCase | SnakeCase | CamelCase | Base64Encode | Base64Decode | UrlEncode | UrlDecode => {
+                use crate::text::transform as tf;
+                let word = matches!(cmd, TitleCase | SnakeCase | CamelCase);
+                let ok = self.doc_mut().editor.transform_selections(word, |s| match cmd {
+                    TitleCase => Some(tf::title_case(s)),
+                    SnakeCase => Some(tf::snake_case(s)),
+                    CamelCase => Some(tf::camel_case(s)),
+                    Base64Encode => Some(tf::base64_encode(s)),
+                    Base64Decode => tf::base64_decode(s),
+                    UrlEncode => Some(tf::url_encode(s)),
+                    _ => tf::url_decode(s),
+                });
+                if !ok {
+                    self.set_status(if cmd == Base64Decode { "Not valid Base64 text".into() } else { "Not valid URL-encoded text".into() });
+                    host.set_timer(TIMER_STATUS, 1800);
+                } else if !word && self.doc().editor.selected_chars() == 0 {
+                    self.set_status("Select the text to encode or decode".into());
+                    host.set_timer(TIMER_STATUS, 1800);
+                }
+            }
             TrimTrailing => self.doc_mut().editor.trim_trailing_whitespace(),
             SelectLine => {
                 self.doc_mut().editor.select_lines();

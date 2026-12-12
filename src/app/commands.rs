@@ -40,6 +40,13 @@ pub enum Command {
     Outdent,
     UpperCase,
     LowerCase,
+    TitleCase,
+    SnakeCase,
+    CamelCase,
+    Base64Encode,
+    Base64Decode,
+    UrlEncode,
+    UrlDecode,
     TrimTrailing,
     // Selection
     SelectLine,
@@ -145,6 +152,13 @@ pub static COMMANDS: &[CommandInfo] = cmds! {
     Outdent, "Outdent", ["ctrl+["];
     UpperCase, "Convert to Uppercase", ["ctrl+shift+u"];
     LowerCase, "Convert to Lowercase", ["ctrl+u"];
+    TitleCase, "Convert to Title Case", [];
+    SnakeCase, "Convert to snake_case", [];
+    CamelCase, "Convert to camelCase", [];
+    Base64Encode, "Base64 Encode", [];
+    Base64Decode, "Base64 Decode", [];
+    UrlEncode, "URL Encode", [];
+    UrlDecode, "URL Decode", [];
     TrimTrailing, "Trim Trailing Whitespace", [];
     SelectLine, "Select Line", ["ctrl+l"];
     ExpandSelection, "Expand Selection", ["alt+shift+right"];

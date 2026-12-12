@@ -64,7 +64,11 @@ when the page is closed, and frames from TUIs are drawn as crisp strokes.
 - **Editing (lite Zed):** multi-cursor (`Ctrl+D`, `Ctrl+Alt+↑/↓`,
   `Ctrl+click`), `Alt+drag` column select, smart indent, comment toggle,
   move / duplicate / delete lines, bracket matching, Notepad++-style smart
-  highlight of the selected word.
+  highlight of the selected word, expand / shrink selection by syntax.
+- **Small tools:** UPPER / lower / Title / snake_case / camelCase and
+  Base64 / URL encode and decode on the selection (command bar). The footer
+  counts what you select (cursors, lines, chars, words). Color literals in
+  CSS, JSON, TOML, YAML, INI and HTML get a small swatch.
 - **Notepad++ soul:** tree-sitter highlighting for 20+ languages (plus a tiny
   highlighter for SQL, INI, Batch, PowerShell and logs), folding, bookmarks,
   word wrap, whitespace view, zoom, split view.
