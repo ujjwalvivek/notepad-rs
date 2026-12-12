@@ -1,0 +1,70 @@
+name: Release
+
+# Push a tag like v1.2.3: builds the Windows binary, tests it, and publishes
+# a GitHub release with the exe, a zip and checksums attached. The release
+# body comes from .github/release-notes/<tag>.md (else GitHub's generated
+# notes).
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to (re)build and release, e.g. v1.0.0"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Version matches tag
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ("v$v" -ne $env:TAG) { throw "Cargo.toml version v$v does not match tag $env:TAG" }
+
+      - name: Test
+        run: cargo test --release --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $name = "notepad-rs-$env:TAG-windows-x64"
+          New-Item -ItemType Directory -Force dist, "dist\$name" | Out-Null
+          Copy-Item target\release\notepad-rs.exe "dist\$name.exe"
+          Copy-Item target\release\notepad-rs.exe "dist\$name\notepad-rs.exe"
+          Copy-Item README.md, scripts\redirect-notepad.ps1 "dist\$name\"
+          Compress-Archive -Path "dist\$name\*" -DestinationPath "dist\$name.zip"
+          Get-ChildItem dist -File | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name } | Set-Content dist\SHA256SUMS.txt
+          $notes = ".github\release-notes\$env:TAG.md"
+          if (Test-Path $notes) { "NOTES=$notes" >> $env:GITHUB_ENV }
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: notepad-rs ${{ env.TAG }}
+          body_path: ${{ env.NOTES }}
+          generate_release_notes: ${{ env.NOTES == '' }}
+          files: |
+            dist/*.exe
+            dist/*.zip
+            dist/SHA256SUMS.txt
