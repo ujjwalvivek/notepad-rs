@@ -36,8 +36,102 @@ pub enum State {
     Failed(String),
 }
 
+/// How a new thread starts.
+pub enum Resume {
+    /// The last thread with this agent in this folder.
+    Last,
+    /// A specific past session.
+    Id(String),
+    Fresh,
+}
+
+/// A session config option (`select` only): model, effort, mode...
+#[derive(Clone)]
+struct ConfigOpt {
+    id: String,
+    name: String,
+    category: String,
+    current: String,
+    /// (value, name)
+    options: Vec<(String, String)>,
+}
+
+#[derive(Clone, PartialEq)]
+enum PickKind {
+    Config(String),
+    Mode,
+    Model,
+}
+
+/// A picker in the composer toolbar.
+struct Picker {
+    kind: PickKind,
+    label: String,
+    icon: Icon,
+    options: Vec<(String, String)>,
+    current: Option<String>,
+    is_mode: bool,
+}
+
+fn parse_config(v: &Value) -> Vec<ConfigOpt> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|o| o["type"].as_str().unwrap_or("select") == "select")
+                .map(|o| {
+                    let mut options = Vec::new();
+                    for x in o["options"].as_array().into_iter().flatten() {
+                        // Grouped options carry their own `options`.
+                        match x["options"].as_array() {
+                            Some(inner) => options.extend(inner.iter().map(|y| (y["value"].as_str().unwrap_or("").to_string(), y["name"].as_str().unwrap_or("").to_string()))),
+                            None => options.push((x["value"].as_str().unwrap_or("").to_string(), x["name"].as_str().unwrap_or("").to_string())),
+                        }
+                    }
+                    ConfigOpt {
+                        id: o["id"].as_str().unwrap_or("").to_string(),
+                        name: o["name"].as_str().unwrap_or("").to_string(),
+                        category: o["category"].as_str().unwrap_or("").to_string(),
+                        current: o["currentValue"].as_str().unwrap_or("").to_string(),
+                        options,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Pickers to show: the mode first, then the agent's config options in
+/// their order (model, effort...), then legacy models.
+fn pickers(page: &AgentPage) -> Vec<Picker> {
+    let mut v = Vec::new();
+    let cfg_mode = page.config.iter().any(|c| c.category == "mode");
+    let cfg_model = page.config.iter().any(|c| c.category == "model");
+    let name_of = |opts: &[(String, String)], cur: &Option<String>| cur.as_ref().and_then(|c| opts.iter().find(|o| &o.0 == c)).map(|o| o.1.clone());
+    if !cfg_mode && !page.modes.is_empty() {
+        v.push(Picker { kind: PickKind::Mode, label: name_of(&page.modes, &page.mode).unwrap_or_else(|| "Mode".into()), icon: Icon::Pin, options: page.modes.clone(), current: page.mode.clone(), is_mode: true });
+    }
+    for c in &page.config {
+        let cur = name_of(&c.options, &Some(c.current.clone())).unwrap_or_else(|| c.current.clone());
+        let (icon, label) = match c.category.as_str() {
+            "mode" => (Icon::Pin, cur),
+            "model" => (Icon::Spark, cur),
+            "thought_level" => (Icon::Clock, format!("Effort: {cur}")),
+            _ => (Icon::Replace, format!("{}: {cur}", c.name)),
+        };
+        v.push(Picker { kind: PickKind::Config(c.id.clone()), label, icon, options: c.options.clone(), current: Some(c.current.clone()), is_mode: c.category == "mode" });
+    }
+    if !cfg_model && !page.models.is_empty() {
+        v.push(Picker { kind: PickKind::Model, label: name_of(&page.models, &page.model).unwrap_or_else(|| "Model".into()), icon: Icon::Spark, options: page.models.clone(), current: page.model.clone(), is_mode: false });
+    }
+    v
+}
+
 enum Pend {
     Init,
+    /// session/set_config_option (the reply carries every option).
+    Config,
+    /// session/list of past sessions.
+    List,
     NewSession,
     /// session/load of a remembered thread.
     Load(String),
@@ -151,13 +245,24 @@ pub struct AgentPage {
     mode: Option<String>,
     models: Vec<(String, String)>,
     model: Option<String>,
-    /// Mode / model dropdown open (true = modes).
-    menu: Option<bool>,
+    /// Open picker dropdown (index into `pickers`).
+    menu: Option<usize>,
+    menu_scroll: f32,
+    config: Vec<ConfigOpt>,
+    /// Shown in the thread list (agent's title, else the first prompt).
+    pub title: Option<String>,
+    /// Thread to reopen once the agent is up.
+    resume_id: Option<String>,
+    can_list: bool,
+    /// Past sessions from session/list: (id, title, updated).
+    remote_past: Option<Vec<(String, String, String)>>,
+    past_open: bool,
+    /// Past entries shown last frame (click -> session id).
+    past_view: Vec<String>,
     /// The agent can reload past sessions; accepts embedded text resources.
     can_load: bool,
     embedded: bool,
     /// Pick the remembered thread back up when the agent is ready.
-    resume: bool,
     include_sel: bool,
     /// Last copied (item, code block or usize::MAX for the message).
     copied: Option<(usize, usize)>,
@@ -220,6 +325,9 @@ impl AgentPage {
 
     /// Modes / models from session/new or session/load.
     fn read_session_extras(&mut self, r: &Value) {
+        if r.get("configOptions").map(|c| c.is_array()).unwrap_or(false) {
+            self.config = parse_config(&r["configOptions"]);
+        }
         if let Some(m) = r.get("modes").filter(|m| !m.is_null()) {
             self.modes = m["availableModes"]
                 .as_array()
@@ -249,6 +357,23 @@ impl AgentPage {
             let rid = c.request("session/set_model", json!({ "sessionId": sid, "modelId": id }));
             self.pending.insert(rid, Pend::Setting);
             self.model = Some(id);
+        }
+    }
+
+    /// Choose `value` in picker `kind`.
+    fn pick(&mut self, kind: &PickKind, value: String) {
+        match kind {
+            PickKind::Mode => self.set_mode(value),
+            PickKind::Model => self.set_model(value),
+            PickKind::Config(id) => {
+                if let (Some(c), Some(sid)) = (&mut self.conn, self.session.clone()) {
+                    let rid = c.request("session/set_config_option", json!({ "sessionId": sid, "configId": id, "value": value }));
+                    self.pending.insert(rid, Pend::Config);
+                    if let Some(o) = self.config.iter_mut().find(|o| &o.id == id) {
+                        o.current = value;
+                    }
+                }
+            }
         }
     }
 
@@ -351,6 +476,17 @@ impl AgentPage {
                     }
                 }
             }
+            "config_option_update" => {
+                self.config = parse_config(&u["configOptions"]);
+            }
+            "session_info_update" => {
+                if let Some(t) = u["title"].as_str() {
+                    self.title = Some(t.to_string());
+                    if let Some(sid) = &self.session {
+                        remember_thread(&self.name, &self.cwd, sid, Some(t));
+                    }
+                }
+            }
             "current_mode_update" => {
                 self.mode = u["currentModeId"].as_str().map(str::to_string);
             }
@@ -396,7 +532,7 @@ impl App {
     pub(super) fn open_agent(&mut self) {
         if self.agent.is_none() {
             let (name, cmd) = self.settings.agents.first().cloned().unwrap_or_else(|| ("claude".into(), String::new()));
-            self.start_agent(name, cmd, true);
+            self.start_agent(name, cmd, Resume::Last);
         }
         if let Some(page) = &mut self.agent {
             page.include_sel = true;
@@ -408,6 +544,15 @@ impl App {
         self.close_bar();
         self.menu = None;
         self.rail_open = false;
+    }
+
+    /// Keep the visible thread running in the background (empty ones go).
+    fn agent_to_background(&mut self) {
+        if let Some(page) = self.agent.take() {
+            if !page.items.iter().all(|i| matches!(i, Item::Notice { .. })) || page.state == State::Working {
+                self.agent_bg.push(page);
+            }
+        }
     }
 
     pub(super) fn close_agent(&mut self) {
@@ -429,7 +574,7 @@ impl App {
             .unwrap_or_else(|| PathBuf::from("C:\\"))
     }
 
-    fn start_agent(&mut self, name: String, cmd: String, resume: bool) {
+    pub(super) fn start_agent(&mut self, name: String, cmd: String, resume: Resume) {
         let cwd = self.agent_cwd();
         self.agent_gen += 1;
         let gen = self.agent_gen;
@@ -457,9 +602,20 @@ impl App {
             models: Vec::new(),
             model: None,
             menu: None,
+            menu_scroll: 0.0,
+            config: Vec::new(),
+            title: None,
+            resume_id: match resume {
+                Resume::Last => last_thread(&name, &cwd),
+                Resume::Id(id) => Some(id),
+                Resume::Fresh => None,
+            },
+            can_list: false,
+            remote_past: None,
+            past_open: true,
+            past_view: Vec::new(),
             can_load: false,
             embedded: false,
-            resume,
             include_sel: true,
             copied: None,
             open_groups: Default::default(),
@@ -497,8 +653,26 @@ impl App {
         self.agent = Some(page);
     }
 
-    /// A message from the agent process.
+    /// A message from an agent process: for the visible thread, or for
+    /// one running in the background (handled as if it were visible).
     pub(super) fn agent_msg(&mut self, msg: AgentMsg) {
+        let gen = match &msg {
+            AgentMsg::Message(g, _) | AgentMsg::Exited(g, _) => *g,
+        };
+        if self.agent.as_ref().map(|a| a.gen) == Some(gen) {
+            return self.agent_msg_here(msg);
+        }
+        if let Some(i) = self.agent_bg.iter().position(|p| p.gen == gen) {
+            let bg = self.agent_bg.remove(i);
+            let cur = std::mem::replace(&mut self.agent, Some(bg));
+            self.agent_msg_here(msg);
+            if let Some(bg) = std::mem::replace(&mut self.agent, cur) {
+                self.agent_bg.insert(i, bg);
+            }
+        }
+    }
+
+    fn agent_msg_here(&mut self, msg: AgentMsg) {
         let Some(mut page) = self.agent.take() else { return };
         let gen = match &msg {
             AgentMsg::Message(g, _) | AgentMsg::Exited(g, _) => *g,
@@ -553,9 +727,10 @@ impl App {
                                     .unwrap_or_default();
                                 let caps = &v["result"]["agentCapabilities"];
                                 page.can_load = caps["loadSession"].as_bool().unwrap_or(false);
+                                page.can_list = caps["sessionCapabilities"].get("list").map(|l| !l.is_null()).unwrap_or(false);
                                 page.embedded = caps["promptCapabilities"]["embeddedContext"].as_bool().unwrap_or(false);
                                 // Pick the last thread back up when the agent can.
-                                let last = if page.resume && page.can_load { last_thread(&page.name, &page.cwd) } else { None };
+                                let last = page.resume_id.clone().filter(|_| page.can_load);
                                 match (last, &mut page.conn) {
                                     (Some(sid), Some(c)) => {
                                         let cwd = page.cwd.to_string_lossy().into_owned();
@@ -568,17 +743,44 @@ impl App {
                         },
                         Some(Pend::Load(sid)) => match error {
                             Some(_) => {
-                                remember_thread(&page.name, &page.cwd, None);
+                                if let Some(sid) = &page.resume_id {
+                                    forget_thread(sid);
+                                }
                                 page.notice("Couldn't reopen the last thread; starting a new one", false);
                                 self.agent_new_session(&mut page);
                             }
                             None => {
+                                remember_thread(&page.name, &page.cwd, &sid, None);
+                                page.title = page.title.take().or_else(|| thread_title(&page.name, &page.cwd, &sid));
                                 page.session = Some(sid);
                                 page.read_session_extras(&v["result"]);
                                 page.state = State::Ready;
-                                page.notice("Reopened your last thread", false);
+                                page.notice("Reopened the thread", false);
+                                self.agent_list_sessions(&mut page);
                             }
                         },
+                        Some(Pend::Config) => match error {
+                            Some(e) => page.notice(e["message"].as_str().unwrap_or("The agent refused that setting").to_string(), true),
+                            None => {
+                                if v["result"]["configOptions"].is_array() {
+                                    page.config = parse_config(&v["result"]["configOptions"]);
+                                }
+                            }
+                        },
+                        Some(Pend::List) => {
+                            if error.is_none() {
+                                page.remote_past = Some(
+                                    v["result"]["sessions"]
+                                        .as_array()
+                                        .map(|a| {
+                                            a.iter()
+                                                .map(|x| (x["sessionId"].as_str().unwrap_or("").to_string(), x["title"].as_str().unwrap_or("").to_string(), x["updatedAt"].as_str().unwrap_or("").to_string()))
+                                                .collect()
+                                        })
+                                        .unwrap_or_default(),
+                                );
+                            }
+                        }
                         Some(Pend::Setting) => {
                             if let Some(e) = error {
                                 page.notice(e["message"].as_str().unwrap_or("The agent refused that setting").to_string(), true);
@@ -598,8 +800,9 @@ impl App {
                                 page.session = v["result"]["sessionId"].as_str().map(str::to_string);
                                 page.read_session_extras(&v["result"]);
                                 if let Some(sid) = &page.session {
-                                    remember_thread(&page.name, &page.cwd, Some(sid));
+                                    remember_thread(&page.name, &page.cwd, sid, None);
                                 }
+                                self.agent_list_sessions(&mut page);
                                 page.state = State::Ready;
                                 page.notice(format!("{} is ready", agent_title(&page.name)), false);
                             }
@@ -641,6 +844,18 @@ impl App {
             }
         }
         self.agent = Some(page);
+    }
+
+    /// Ask for past sessions in this folder (when the agent can list them).
+    fn agent_list_sessions(&mut self, page: &mut AgentPage) {
+        if !page.can_list {
+            return;
+        }
+        let cwd = page.cwd.to_string_lossy().into_owned();
+        if let Some(c) = &mut page.conn {
+            let id = c.request("session/list", json!({ "cwd": cwd }));
+            page.pending.insert(id, Pend::List);
+        }
     }
 
     fn agent_new_session(&mut self, page: &mut AgentPage) {
@@ -805,6 +1020,13 @@ impl App {
                 page.history.push(text.clone());
             }
             page.hist = None;
+            if page.title.is_none() {
+                let first: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
+                page.title = Some(first.clone());
+                if let Some(sid) = page.session.clone() {
+                    remember_thread(&page.name, &page.cwd, &sid, Some(&first));
+                }
+            }
             page.push(Item::User { text, md, msg: None });
             page.state = State::Working;
             page.turns += 1;
@@ -840,11 +1062,14 @@ impl App {
             return true;
         }
         // Shift+Tab: next mode (Claude Code's plan / accept-edits cycle).
-        if k == VK_TAB && mods.shift && page.popup.is_none() && !page.modes.is_empty() {
-            let i = page.mode.as_ref().and_then(|m| page.modes.iter().position(|(id, _)| id == m)).map(|i| (i + 1) % page.modes.len()).unwrap_or(0);
-            let id = page.modes[i].0.clone();
-            page.set_mode(id);
-            return true;
+        if k == VK_TAB && mods.shift && page.popup.is_none() {
+            if let Some(pk) = pickers(page).into_iter().find(|p| p.is_mode) {
+                let i = pk.current.as_ref().and_then(|c| pk.options.iter().position(|o| &o.0 == c)).map(|i| (i + 1) % pk.options.len().max(1)).unwrap_or(0);
+                if let Some((value, _)) = pk.options.get(i).cloned() {
+                    page.pick(&pk.kind, value);
+                }
+                return true;
+            }
         }
         // Completion list first.
         if let Some(pop) = &mut page.popup {
@@ -981,6 +1206,10 @@ impl App {
 
     pub(super) fn agent_wheel(&mut self, dy: f32) {
         let Some(page) = &mut self.agent else { return };
+        if page.menu.is_some() {
+            page.menu_scroll = (page.menu_scroll - dy * 3.0 * 28.0).max(0.0);
+            return;
+        }
         match &mut page.review {
             Some(r) => r.scroll = (r.scroll - dy * 3.0 * self.gfx.line_h).max(0.0),
             None => {
@@ -993,7 +1222,7 @@ impl App {
     pub(super) fn agent_click(&mut self, host: &mut Host, target: Target, x: f32, y: f32, clicks: u32, shift: bool) {
         let hwnd = self.hwnd;
         let Some(page) = &mut self.agent else { return };
-        if !matches!(target, Target::AgentModeMenu | Target::AgentModelMenu | Target::AgentMenuItem(_)) {
+        if !matches!(target, Target::AgentPicker(_) | Target::AgentMenuItem(_)) {
             page.menu = None;
         }
         match target {
@@ -1024,19 +1253,41 @@ impl App {
                 Some(Item::Tool { open, .. } | Item::Thought { open, .. }) => *open = !*open,
                 _ => {}
             },
-            Target::AgentModeMenu => page.menu = if page.menu == Some(true) { None } else { Some(true) },
-            Target::AgentModelMenu => page.menu = if page.menu == Some(false) { None } else { Some(false) },
-            Target::AgentMenuItem(i) => {
-                let modes = page.menu == Some(true);
-                page.menu = None;
-                if modes {
-                    if let Some((id, _)) = page.modes.get(i).cloned() {
-                        page.set_mode(id);
+            Target::AgentPicker(i) => page.menu = if page.menu == Some(i) { None } else { Some(i) },
+            Target::AgentMenuItem(j) => {
+                if let Some(pk) = page.menu.take().and_then(|i| pickers(page).into_iter().nth(i)) {
+                    if let Some((value, _)) = pk.options.get(j).cloned() {
+                        page.pick(&pk.kind, value);
                     }
-                } else if let Some((id, _)) = page.models.get(i).cloned() {
-                    page.set_model(id);
                 }
             }
+            Target::AgentThread(i) => {
+                if i < self.agent_bg.len() {
+                    let bg = self.agent_bg.remove(i);
+                    if let Some(cur) = self.agent.replace(bg) {
+                        self.agent_bg.insert(i, cur);
+                    }
+                }
+            }
+            Target::AgentThreadClose(i) => {
+                if i == usize::MAX {
+                    // Closing the visible thread shows the next one.
+                    self.agent = if self.agent_bg.is_empty() { None } else { Some(self.agent_bg.remove(0)) };
+                    if self.agent.is_none() {
+                        self.close_agent();
+                    }
+                } else if i < self.agent_bg.len() {
+                    self.agent_bg.remove(i);
+                }
+            }
+            Target::AgentPast(i) => {
+                if let Some(sid) = page.past_view.get(i).cloned() {
+                    let (name, cmd) = (page.name.clone(), page.cmd.clone());
+                    self.agent_to_background();
+                    self.start_agent(name, cmd, Resume::Id(sid));
+                }
+            }
+            Target::AgentPastToggle => page.past_open = !page.past_open,
             Target::AgentSelToggle => page.include_sel = !page.include_sel,
             Target::AgentGroup(start) => {
                 if !page.open_groups.remove(&start) {
@@ -1081,16 +1332,16 @@ impl App {
             Target::AgentClose => self.close_agent(),
             Target::AgentNew => {
                 let (name, cmd) = (page.name.clone(), page.cmd.clone());
-                self.agent = None;
-                self.start_agent(name, cmd, false);
+                self.agent_to_background();
+                self.start_agent(name, cmd, Resume::Fresh);
             }
             Target::AgentSwitch => {
                 // Next configured agent, fresh thread.
                 let agents = self.settings.agents.clone();
                 let i = agents.iter().position(|(n, _)| *n == page.name).map(|i| (i + 1) % agents.len().max(1)).unwrap_or(0);
                 if let Some((name, cmd)) = agents.get(i).cloned() {
-                    self.agent = None;
-                    self.start_agent(name, cmd, true);
+                    self.agent_to_background();
+                    self.start_agent(name, cmd, Resume::Last);
                 }
             }
             Target::AgentOption(item, k) => {
@@ -1403,30 +1654,24 @@ impl App {
             self.hits.push((r, Target::AgentSelToggle));
             tx = r.right() + 6.0;
         }
-        // Mode and model pickers (when the agent offers them).
-        let mut mode_chip: Option<Rect> = None;
-        let mut model_chip: Option<Rect> = None;
-        let pickers: [(bool, Option<String>); 2] = [
-            (true, (!page.modes.is_empty()).then(|| page.mode.as_ref().and_then(|m| page.modes.iter().find(|x| &x.0 == m)).map(|x| x.1.clone()).unwrap_or_else(|| "Mode".into()))),
-            (false, (!page.models.is_empty()).then(|| page.model.as_ref().and_then(|m| page.models.iter().find(|x| &x.0 == m)).map(|x| x.1.clone()).unwrap_or_else(|| "Model".into()))),
-        ];
-        for (modes, label) in pickers {
-            let Some(label) = label else { continue };
-            let lw = self.gfx.measure(&label, Font::UiSmall) + 46.0;
+        // Pickers: mode, model, effort... whatever the agent offers.
+        let picks = pickers(&page);
+        let mut pick_rects: Vec<Rect> = Vec::new();
+        for (i, pk) in picks.iter().enumerate() {
+            let lw = self.gfx.measure(&pk.label, Font::UiSmall) + 46.0;
+            if tx + lw > comp.right() - 240.0 {
+                break;
+            }
             let r = Rect::new(tx, ty + 5.0, lw, 24.0);
-            let open = page.menu == Some(modes);
+            let open = page.menu == Some(i);
             let hot = self.hovered(r) || open;
             self.gfx.fill(r, if hot { t.hover } else { t.editor_bg });
-            self.gfx.sketch_rect(r, if hot { t.text_muted } else { t.border_strong }, 1.0, if modes { 172 } else { 173 });
-            self.gfx.icon(if modes { Icon::Spark } else { Icon::Files }, Rect::new(r.x + 8.0, r.y + 6.0, 12.0, 12.0), t.text_muted, 1.0);
-            self.gfx.text(&label, Font::UiSmall, Rect::new(r.x + 24.0, r.y, lw - 40.0 + 6.0, r.h), t.text, Align::Left);
+            self.gfx.sketch_rect(r, if hot { t.text_muted } else { t.border_strong }, 1.0, 172 + i as u32);
+            self.gfx.icon(pk.icon, Rect::new(r.x + 8.0, r.y + 6.0, 12.0, 12.0), t.text_muted, 1.0);
+            self.gfx.text(&pk.label, Font::UiSmall, Rect::new(r.x + 24.0, r.y, lw - 34.0, r.h), t.text, Align::Left);
             self.gfx.icon(Icon::ChevronDown, Rect::new(r.right() - 14.0, r.y + 9.0, 7.0, 7.0), t.text_dim, 1.0);
-            self.hits.push((r, if modes { Target::AgentModeMenu } else { Target::AgentModelMenu }));
-            if modes {
-                mode_chip = Some(r);
-            } else {
-                model_chip = Some(r);
-            }
+            self.hits.push((r, Target::AgentPicker(i)));
+            pick_rects.push(r);
             tx = r.right() + 6.0;
         }
         let mut buttons: Vec<(&str, Icon, Target)> = vec![("Attach", Icon::Plus, Target::AgentAttach)];
@@ -1460,22 +1705,27 @@ impl App {
             self.gfx.text(hint, Font::UiSmall, Rect::new(sr.x - hw - 8.0, ty + 3.0, hw, 28.0), t.text_dim, Align::Right);
         }
 
-        // --- mode / model dropdown (opens upward from its chip)
-        if let Some(modes) = page.menu {
-            if let Some(anchor) = if modes { mode_chip } else { model_chip } {
-                let list = if modes { page.modes.clone() } else { page.models.clone() };
-                let current = if modes { page.mode.clone() } else { page.model.clone() };
-                let widest = list.iter().map(|(_, n)| self.gfx.measure(n, Font::Ui)).fold(0.0f32, f32::max);
-                let pw = (widest + 60.0).max(200.0);
-                let ph = list.len() as f32 * 28.0 + 12.0;
+        // --- picker dropdown (opens upward from its chip; scrolls when long)
+        if let Some(i) = page.menu {
+            if let (Some(pk), Some(anchor)) = (picks.get(i), pick_rects.get(i).copied()) {
+                let widest = pk.options.iter().map(|(_, n)| self.gfx.measure(n, Font::Ui)).fold(0.0f32, f32::max);
+                let pw = (widest + 60.0).clamp(200.0, 420.0);
+                let room = (anchor.y - (y + 48.0)).max(120.0);
+                let ph = (pk.options.len() as f32 * 28.0 + 12.0).min(room);
                 let pr = Rect::new(anchor.x, anchor.y - ph - 6.0, pw, ph);
+                let max_scroll = (pk.options.len() as f32 * 28.0 + 12.0 - ph).max(0.0);
+                page.menu_scroll = page.menu_scroll.clamp(0.0, max_scroll);
                 self.hits.push((pr, Target::AgentPage));
                 self.gfx.fill(Rect::new(pr.x + 2.0, pr.y + 3.0, pr.w, pr.h), t.shadow);
                 self.gfx.fill(pr, t.overlay_bg);
                 self.gfx.sketch_rect(pr, t.border_strong, 1.0, 174);
-                for (i, (id, name)) in list.iter().enumerate() {
-                    let r = Rect::new(pr.x + 4.0, pr.y + 6.0 + i as f32 * 28.0, pw - 8.0, 28.0);
-                    let cur = current.as_deref() == Some(id.as_str());
+                self.gfx.push_clip(pr.inset(1.0, 1.0));
+                for (j, (value, name)) in pk.options.iter().enumerate() {
+                    let r = Rect::new(pr.x + 4.0, pr.y + 6.0 + j as f32 * 28.0 - page.menu_scroll, pw - 8.0, 28.0);
+                    if r.bottom() < pr.y || r.y > pr.bottom() {
+                        continue;
+                    }
+                    let cur = pk.current.as_deref() == Some(value.as_str());
                     if self.hovered(r) {
                         self.gfx.fill(r, t.hover);
                     }
@@ -1483,8 +1733,9 @@ impl App {
                         self.gfx.fill(Rect::new(r.x + 10.0, r.y + 11.0, 6.0, 6.0), t.accent);
                     }
                     self.gfx.text(name, Font::Ui, Rect::new(r.x + 26.0, r.y, r.w - 30.0, r.h), if cur { t.text } else { t.text_muted }, Align::Left);
-                    self.hits.push((r, Target::AgentMenuItem(i)));
+                    self.hits.push((r, Target::AgentMenuItem(j)));
                 }
+                self.gfx.pop_clip();
             }
         }
 
@@ -1589,6 +1840,99 @@ impl App {
             this.gfx.text(text, Font::Ui, Rect::new(x, *y, w, 22.0), color, Align::Left);
             *y += 22.0;
         };
+        // Threads: this one, the ones running in the background, then past ones.
+        section(self, "THREADS", &mut y);
+        let mut open_ids: Vec<String> = page.session.iter().cloned().collect();
+        let mut threads: Vec<(usize, String, String, Color, bool)> = Vec::new();
+        let dot = |p: &AgentPage| -> Color {
+            if p.needs_you() {
+                t.accent
+            } else {
+                match &p.state {
+                    State::Working => t.accent,
+                    State::Failed(_) | State::NeedsAuth => t.danger,
+                    State::Ready => t.git_added,
+                    State::Starting => t.text_dim,
+                }
+            }
+        };
+        threads.push((usize::MAX, page.title.clone().unwrap_or_else(|| "New thread".into()), agent_title(&page.name), dot(page), page.state == State::Working));
+        for (i, bg) in self.agent_bg.iter().enumerate() {
+            open_ids.extend(bg.session.iter().cloned());
+            threads.push((i, bg.title.clone().unwrap_or_else(|| "New thread".into()), agent_title(&bg.name), dot(bg), bg.state == State::Working));
+        }
+        for (i, title, agent, color, working) in threads {
+            if y + 24.0 > r.bottom() - 120.0 {
+                break;
+            }
+            let row = Rect::new(r.x + 6.0, y, r.w - 12.0, 24.0);
+            let current = i == usize::MAX;
+            let hot = self.hovered(row);
+            if current {
+                self.gfx.fill(row, t.active);
+                self.gfx.fill(Rect::new(row.x, row.y + 6.0, 2.0, row.h - 12.0), t.accent);
+            } else if hot {
+                self.gfx.fill(row, t.hover);
+            }
+            let on = !working || self.caret_on;
+            self.gfx.fill(Rect::new(x, y + 9.0, 6.0, 6.0), if on { color } else { color.alpha(0.35) });
+            let aw = self.gfx.measure(&agent, Font::UiSmall) + 8.0;
+            self.gfx.text(&title, Font::Ui, Rect::new(x + 14.0, y, w - 14.0 - aw - 22.0, 24.0), if current { t.text } else { t.text_muted }, Align::Left);
+            if hot {
+                let xr = Rect::new(row.right() - 22.0, row.y + 4.0, 16.0, 16.0);
+                let xh = self.hovered(xr);
+                if xh {
+                    self.gfx.fill(xr, t.hover);
+                }
+                self.gfx.icon(Icon::Close, xr.inset(4.0, 4.0), if xh { t.text } else { t.text_dim }, 1.0);
+                if !current {
+                    self.hits.push((row, Target::AgentThread(i)));
+                }
+                self.hits.push((xr, Target::AgentThreadClose(i)));
+            } else {
+                self.gfx.text(&agent, Font::UiSmall, Rect::new(x + w - aw, y, aw, 24.0), t.text_dim, Align::Right);
+                if !current {
+                    self.hits.push((row, Target::AgentThread(i)));
+                }
+            }
+            y += 24.0;
+        }
+        y += 8.0;
+        // Past threads: the agent's own list when it has one, else ours.
+        let past: Vec<(String, String, String)> = match &page.remote_past {
+            Some(list) => list.iter().map(|(id, title, when)| (id.clone(), title.clone(), when.chars().take(10).collect())).collect(),
+            None => past_threads(&page.name, &page.cwd).into_iter().map(|(id, title, when)| (id, title, ago(when))).collect(),
+        };
+        let past: Vec<(String, String, String)> = past.into_iter().filter(|p| !open_ids.contains(&p.0)).collect();
+        page.past_view.clear();
+        if !past.is_empty() {
+            let head = Rect::new(r.x + 6.0, y - 2.0, r.w - 12.0, 22.0);
+            let hot = self.hovered(head);
+            if hot {
+                self.gfx.fill(head, t.hover);
+            }
+            self.gfx.text(&format!("PAST  {}", past.len()), Font::UiSmall, Rect::new(x, y - 2.0, w - 20.0, 22.0), if hot { t.text_muted } else { t.text_dim }, Align::Left);
+            self.gfx.icon(if page.past_open { Icon::ChevronDown } else { Icon::ChevronRight }, Rect::new(x + w - 10.0, y + 5.0, 8.0, 8.0), t.text_dim, 1.0);
+            self.hits.push((head, Target::AgentPastToggle));
+            y += 24.0;
+            if page.past_open {
+                for (k, (id, title, when)) in past.iter().take(8).enumerate() {
+                    let row = Rect::new(r.x + 6.0, y, r.w - 12.0, 22.0);
+                    let hot = self.hovered(row);
+                    if hot {
+                        self.gfx.fill(row, t.hover);
+                    }
+                    let ww = self.gfx.measure(when, Font::UiSmall) + 6.0;
+                    let title = if title.is_empty() { "Untitled thread" } else { title.as_str() };
+                    self.gfx.text(title, Font::UiSmall, Rect::new(x, y, w - ww - 6.0, 22.0), if hot { t.text } else { t.text_muted }, Align::Left);
+                    self.gfx.text(when, Font::UiSmall, Rect::new(x + w - ww, y, ww, 22.0), t.text_dim, Align::Right);
+                    page.past_view.push(id.clone());
+                    self.hits.push((row, Target::AgentPast(k)));
+                    y += 22.0;
+                }
+            }
+            y += 10.0;
+        }
         // Session.
         section(self, "SESSION", &mut y);
         line(self, &agent_title(&page.name), t.text, &mut y);
@@ -1668,7 +2012,7 @@ impl App {
         }
 
         // Files the agent wrote.
-        if !page.edits.is_empty() {
+        if !page.edits.is_empty() && y + 84.0 < r.bottom() {
             section(self, "FILES CHANGED", &mut y);
             for (k, e) in page.edits.iter().enumerate() {
                 if y + 24.0 > r.bottom() - 60.0 {
@@ -2080,19 +2424,26 @@ impl App {
 
     /// Footer chip text while the agent page is closed.
     pub(super) fn agent_chip(&self) -> Option<(String, Color)> {
-        let page = self.agent.as_ref()?;
+        // While the page is open its own panel shows every thread.
         if self.agent_open {
             return None;
         }
-        let name = agent_title(&page.name);
-        Some(if page.needs_you() {
-            (format!("■ {name} needs you"), self.theme.accent)
+        let all: Vec<&AgentPage> = self.agent.iter().chain(self.agent_bg.iter()).collect();
+        let first = all.first()?;
+        let name = agent_title(&first.name);
+        let needs = all.iter().filter(|p| p.needs_you()).count();
+        let working = all.iter().filter(|p| p.state == State::Working).count();
+        let stopped = all.iter().filter(|p| matches!(p.state, State::Failed(_) | State::NeedsAuth)).count();
+        Some(if needs > 0 {
+            (if needs == 1 { format!("■ {name} needs you") } else { format!("■ {needs} threads need you") }, self.theme.accent)
+        } else if working > 0 {
+            (if working == 1 { format!("■ {name} working") } else { format!("■ {working} threads working") }, self.theme.accent)
+        } else if stopped == all.len() {
+            (format!("■ {name} stopped"), self.theme.danger)
+        } else if all.len() > 1 {
+            (format!("■ {} threads", all.len()), self.theme.text_dim)
         } else {
-            match &page.state {
-                State::Working => (format!("■ {name} working"), self.theme.accent),
-                State::Failed(_) | State::NeedsAuth => (format!("■ {name} stopped"), self.theme.danger),
-                _ => (format!("■ {name}"), self.theme.text_dim),
-            }
+            (format!("■ {name}"), self.theme.text_dim)
         })
     }
 }
@@ -2232,33 +2583,80 @@ fn threads_path() -> PathBuf {
     super::session::app_dir().join("agent-threads.txt")
 }
 
-/// The thread last used with `agent` in `cwd` (resume on next start).
-fn last_thread(agent: &str, cwd: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(threads_path()).ok()?;
-    let cwd = cwd.to_string_lossy();
-    text.lines().find_map(|l| {
-        let mut p = l.split('\t');
-        (p.next()? == agent && p.next()? == cwd).then(|| p.next().map(str::to_string)).flatten()
-    })
+/// Thread history: (agent, folder, session id, title, unix seconds).
+type ThreadRec = (String, String, String, String, u64);
+
+fn load_threads() -> Vec<ThreadRec> {
+    std::fs::read_to_string(threads_path())
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let mut p = l.split('\t');
+            Some((p.next()?.to_string(), p.next()?.to_string(), p.next()?.to_string(), p.next().unwrap_or("").to_string(), p.next().and_then(|n| n.parse().ok()).unwrap_or(0)))
+        })
+        .collect()
 }
 
-fn remember_thread(agent: &str, cwd: &Path, id: Option<&str>) {
-    let cwd = cwd.to_string_lossy().into_owned();
-    let old = std::fs::read_to_string(threads_path()).unwrap_or_default();
-    let mut lines: Vec<String> = old
-        .lines()
-        .filter(|l| {
-            let mut p = l.split('\t');
-            !(p.next() == Some(agent) && p.next() == Some(cwd.as_str()))
-        })
-        .map(str::to_string)
-        .collect();
-    if let Some(id) = id {
-        lines.push(format!("{agent}\t{cwd}\t{id}"));
-    }
-    let keep = lines.len().saturating_sub(50);
+fn save_threads(mut v: Vec<ThreadRec>) {
+    v.sort_by_key(|r| r.4);
+    let keep = v.len().saturating_sub(200);
+    let text: String = v[keep..].iter().map(|r| format!("{}\t{}\t{}\t{}\t{}\n", r.0, r.1, r.2, r.3.replace(['\t', '\n'], " "), r.4)).collect();
     let _ = std::fs::create_dir_all(super::session::app_dir());
-    let _ = std::fs::write(threads_path(), lines[keep..].join("\n") + "\n");
+    let _ = std::fs::write(threads_path(), text);
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// The thread last used with `agent` in `cwd`.
+fn last_thread(agent: &str, cwd: &Path) -> Option<String> {
+    let cwd = cwd.to_string_lossy();
+    load_threads().into_iter().filter(|r| r.0 == agent && r.1 == cwd).max_by_key(|r| r.4).map(|r| r.2)
+}
+
+fn thread_title(agent: &str, cwd: &Path, sid: &str) -> Option<String> {
+    let cwd = cwd.to_string_lossy();
+    load_threads().into_iter().find(|r| r.0 == agent && r.1 == cwd && r.2 == sid).map(|r| r.3).filter(|t| !t.is_empty())
+}
+
+/// Record use of a thread (and its title, once known).
+fn remember_thread(agent: &str, cwd: &Path, sid: &str, title: Option<&str>) {
+    let cwd = cwd.to_string_lossy().into_owned();
+    let mut v = load_threads();
+    match v.iter_mut().find(|r| r.2 == sid) {
+        Some(r) => {
+            r.4 = now_secs();
+            if let Some(t) = title.filter(|t| !t.is_empty()) {
+                r.3 = t.to_string();
+            }
+        }
+        None => v.push((agent.to_string(), cwd, sid.to_string(), title.unwrap_or("").to_string(), now_secs())),
+    }
+    save_threads(v);
+}
+
+fn forget_thread(sid: &str) {
+    let v: Vec<ThreadRec> = load_threads().into_iter().filter(|r| r.2 != sid).collect();
+    save_threads(v);
+}
+
+/// Past threads with `agent` in `cwd`, newest first: (id, title, time).
+fn past_threads(agent: &str, cwd: &Path) -> Vec<(String, String, u64)> {
+    let cwd = cwd.to_string_lossy();
+    let mut v: Vec<(String, String, u64)> = load_threads().into_iter().filter(|r| r.0 == agent && r.1 == cwd).map(|r| (r.2, r.3, r.4)).collect();
+    v.sort_by(|a, b| b.2.cmp(&a.2));
+    v
+}
+
+fn ago(when: u64) -> String {
+    let s = now_secs().saturating_sub(when);
+    match s {
+        0..=59 => "now".into(),
+        60..=3599 => format!("{}m", s / 60),
+        3600..=86_399 => format!("{}h", s / 3600),
+        _ => format!("{}d", s / 86_400),
+    }
 }
 
 fn short(n: u64) -> String {

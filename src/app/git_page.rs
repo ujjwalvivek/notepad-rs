@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
-use super::git::{self, Commit, DiffLine, Entry, Job, LineKind, Reply, Status};
+use super::git::{self, Commit, DiffLine, Entry, GraphRow, Job, LineKind, Reply, Seg, Status};
 use super::*;
 use crate::gfx::{Align, Color, Font, Icon};
 use crate::platform::window::{Host, Mods};
@@ -32,6 +32,12 @@ pub struct GitPage {
     error: Option<String>,
     branches: Vec<String>,
     log: Vec<Commit>,
+    graph: Vec<GraphRow>,
+    /// Right pane: false = the selected file's changes, true = history.
+    history: bool,
+    /// A commit opened from history: (id, lines, scroll).
+    commit: Option<(String, Vec<DiffLine>, f32)>,
+    history_scroll: f32,
     /// Index into `rows()`.
     selected: usize,
     diff: Option<(String, bool, Vec<DiffLine>)>,
@@ -111,6 +117,10 @@ impl App {
             error: None,
             branches: Vec::new(),
             log: Vec::new(),
+            graph: Vec::new(),
+            history: false,
+            commit: None,
+            history_scroll: 0.0,
             selected: 0,
             diff: None,
             diff_scroll: 0.0,
@@ -153,7 +163,11 @@ impl App {
                     Err(e) => page.error = Some(e),
                 }
                 page.branches = branches;
+                page.graph = git::graph(&log);
                 page.log = log;
+                if page.rows().is_empty() {
+                    page.history = true;
+                }
                 let n = page.rows().len();
                 page.selected = page.selected.min(n.saturating_sub(1));
                 if page.diff.is_some() || n > 0 {
@@ -161,6 +175,7 @@ impl App {
                 }
             }
             Reply::Diff { path, staged, lines } => page.diff = Some((path, staged, lines)),
+            Reply::Show { id, lines } => page.commit = Some((id, lines, 0.0)),
             Reply::Done { label, result } => {
                 page.busy = None;
                 match result {
@@ -296,6 +311,7 @@ impl App {
         }
         match target {
             Target::GitRow(i) => {
+                page.history = false;
                 page.selected = i;
                 page.focus = PageFocus::List;
                 page.request_diff();
@@ -360,6 +376,17 @@ impl App {
                 }
             }
             Target::GitClose => self.close_git(),
+            Target::GitTab(history) => {
+                page.history = history;
+                page.commit = None;
+            }
+            Target::GitCommitRow(i) => {
+                if let Some(c) = page.log.get(i) {
+                    page.worker.send(Job::Show { id: c.id.clone() });
+                    page.commit = Some((c.id.clone(), Vec::new(), 0.0));
+                }
+            }
+            Target::GitCommitBack => page.commit = None,
             _ => {}
         }
     }
@@ -368,7 +395,14 @@ impl App {
         let Some(page) = &mut self.git else { return };
         match target {
             Some(Target::GitRow(_) | Target::GitStage(_)) => page.list_scroll = (page.list_scroll - dy * 3.0 * ROW_H).max(0.0),
-            _ => page.diff_scroll = (page.diff_scroll - dy * 3.0 * self.gfx.line_h).max(0.0),
+            _ => {
+                let step = dy * 3.0 * self.gfx.line_h;
+                match (&mut page.commit, page.history) {
+                    (Some(c), true) => c.2 = (c.2 - step).max(0.0),
+                    (None, true) => page.history_scroll = (page.history_scroll - dy * 3.0 * 26.0).max(0.0),
+                    _ => page.diff_scroll = (page.diff_scroll - step).max(0.0),
+                }
+            }
         }
     }
 
@@ -527,44 +561,67 @@ impl App {
             self.hits.push((cr, Target::GitCommit));
         }
 
-        // --- right: diff or recent commits
+        // --- right: Changes / History tabs; the file's diff, the history
+        //     graph, or one commit opened from it.
         let rx0 = x0 + LEFT_W + 16.0;
         let rr = Rect::new(rx0, body_y, (x0 + w - rx0).max(200.0), body_h);
         self.gfx.sketch_rect(rr, t.border_strong, 1.0, 77);
-        match &page.diff {
-            Some((path, staged, lines)) => {
-                let head = Rect::new(rr.x + 1.0, rr.y + 1.0, rr.w - 2.0, 28.0);
-                self.gfx.fill(head, t.hover);
-                self.gfx.text(path, Font::UiStrong, Rect::new(head.x + 12.0, head.y, head.w - 200.0, head.h), t.text, Align::Left);
-                let tag = if *staged { "staged" } else { "working tree" };
-                let ow = self.gfx.measure("Open file", Font::UiSmall) + 20.0;
-                let ob = Rect::new(head.right() - ow - 6.0, head.y + 4.0, ow, 20.0);
-                let oh = self.hovered(ob);
-                self.gfx.sketch_rect(ob, if oh { t.text_muted } else { t.border_strong }, 1.0, 78);
-                self.gfx.text("Open file", Font::UiSmall, ob, if oh { t.text } else { t.text_muted }, Align::Center);
-                self.hits.push((ob, Target::GitOpenFile));
-                self.gfx.text(tag, Font::UiSmall, Rect::new(ob.x - 110.0, head.y, 100.0, head.h), t.text_dim, Align::Right);
-                let body = Rect::new(rr.x + 1.0, head.bottom(), rr.w - 2.0, rr.h - 30.0);
-                self.paint_diff_lines(lines, body, &mut page.diff_scroll);
-                self.hits.push((body, Target::GitDiff));
-            }
-            None => {
-                self.gfx.text("Recent commits", Font::UiStrong, Rect::new(rr.x + 14.0, rr.y + 6.0, 200.0, 24.0), t.text_muted, Align::Left);
-                let mut yy = rr.y + 36.0;
-                for c in &page.log {
-                    if yy + 24.0 > rr.bottom() {
-                        break;
-                    }
-                    self.gfx.text(&c.hash, Font::Mono, Rect::new(rr.x + 14.0, yy, 70.0, 24.0), t.accent, Align::Left);
-                    let ww = self.gfx.measure(&c.when, Font::UiSmall) + 12.0;
-                    self.gfx.text(&c.subject, Font::Ui, Rect::new(rr.x + 90.0, yy, rr.w - 104.0 - ww, 24.0), t.text, Align::Left);
-                    self.gfx.text(&c.when, Font::UiSmall, Rect::new(rr.right() - ww - 10.0, yy, ww, 24.0), t.text_dim, Align::Right);
-                    yy += 26.0;
+        let mut tx = rr.x + 8.0;
+        for (label, hist) in [("Changes", false), ("History", true)] {
+            let lw = self.gfx.measure(label, Font::UiSmall) + 26.0;
+            let r = Rect::new(tx, rr.y + 6.0, lw, 22.0);
+            let on = page.history == hist;
+            let hot = self.hovered(r);
+            self.gfx.fill(r, if on { t.active } else if hot { t.hover } else { t.editor_bg });
+            self.gfx.sketch_rect(r, if on { t.accent.alpha(0.6) } else { t.border_strong }, 1.0, 81 + hist as u32);
+            self.gfx.text(label, Font::UiSmall, r, if on { t.text } else { t.text_muted }, Align::Center);
+            self.hits.push((r, Target::GitTab(hist)));
+            tx = r.right() + 6.0;
+        }
+        let content = Rect::new(rr.x + 1.0, rr.y + 34.0, rr.w - 2.0, rr.h - 35.0);
+        if !page.history {
+            match &page.diff {
+                Some((path, staged, lines)) => {
+                    let head = Rect::new(content.x, content.y, content.w, 28.0);
+                    self.gfx.fill(head, t.hover);
+                    self.gfx.text(path, Font::UiStrong, Rect::new(head.x + 12.0, head.y, head.w - 200.0, head.h), t.text, Align::Left);
+                    let tag = if *staged { "staged" } else { "working tree" };
+                    let ow = self.gfx.measure("Open file", Font::UiSmall) + 20.0;
+                    let ob = Rect::new(head.right() - ow - 6.0, head.y + 4.0, ow, 20.0);
+                    let oh = self.hovered(ob);
+                    self.gfx.sketch_rect(ob, if oh { t.text_muted } else { t.border_strong }, 1.0, 78);
+                    self.gfx.text("Open file", Font::UiSmall, ob, if oh { t.text } else { t.text_muted }, Align::Center);
+                    self.hits.push((ob, Target::GitOpenFile));
+                    self.gfx.text(tag, Font::UiSmall, Rect::new(ob.x - 110.0, head.y, 100.0, head.h), t.text_dim, Align::Right);
+                    let body = Rect::new(content.x, head.bottom(), content.w, content.h - 28.0);
+                    let lines = lines.clone();
+                    self.paint_diff_lines(&lines, body, &mut page.diff_scroll);
+                    self.hits.push((body, Target::GitDiff));
                 }
-                if page.log.is_empty() {
-                    self.gfx.text("No commits yet", Font::UiSmall, Rect::new(rr.x + 14.0, yy, 200.0, 24.0), t.text_dim, Align::Left);
+                None => {
+                    self.gfx.text("Select a file to see its changes", Font::UiSmall, Rect::new(content.x + 14.0, content.y + 6.0, 300.0, 22.0), t.text_dim, Align::Left);
                 }
             }
+        } else if let Some((id, lines, scroll)) = &mut page.commit {
+            let head = Rect::new(content.x, content.y, content.w, 28.0);
+            self.gfx.fill(head, t.hover);
+            let back = Rect::new(head.x + 6.0, head.y + 4.0, 76.0, 20.0);
+            let bh = self.hovered(back);
+            self.gfx.sketch_rect(back, if bh { t.text_muted } else { t.border_strong }, 1.0, 83);
+            self.gfx.text("‹ History", Font::UiSmall, back, if bh { t.text } else { t.text_muted }, Align::Center);
+            self.hits.push((back, Target::GitCommitBack));
+            let short: String = id.chars().take(10).collect();
+            self.gfx.text(&short, Font::Mono, Rect::new(back.right() + 12.0, head.y, 120.0, head.h), t.accent, Align::Left);
+            let body = Rect::new(content.x, head.bottom(), content.w, content.h - 28.0);
+            if lines.is_empty() {
+                self.gfx.text("Loading…", Font::UiSmall, Rect::new(body.x + 14.0, body.y + 6.0, 200.0, 22.0), t.text_dim, Align::Left);
+            } else {
+                let lines = lines.clone();
+                self.paint_diff_lines(&lines, body, scroll);
+            }
+            self.hits.push((body, Target::GitDiff));
+        } else {
+            self.paint_history(&mut page, content);
         }
 
         // Result line under everything.
@@ -612,6 +669,86 @@ impl App {
             }
         }
         self.git = Some(page);
+    }
+
+    /// The history graph: colored lanes, square commit nodes, branch and
+    /// tag chips, subject, author, age. Click a row to open the commit.
+    fn paint_history(&mut self, page: &mut GitPage, r: Rect) {
+        const RH: f32 = 26.0;
+        const LANE: f32 = 14.0;
+        let t = self.theme.clone();
+        let n = page.log.len();
+        if n == 0 {
+            self.gfx.text("No commits yet", Font::UiSmall, Rect::new(r.x + 14.0, r.y + 6.0, 200.0, 22.0), t.text_dim, Align::Left);
+            return;
+        }
+        page.history_scroll = page.history_scroll.clamp(0.0, (n as f32 * RH - r.h + 8.0).max(0.0));
+        let colors = [t.accent, t.git_added, t.git_modified, t.token(crate::text::syntax::Token::Type), t.git_deleted, t.token(crate::text::syntax::Token::Function)];
+        let color = |l: usize| colors[l % colors.len()];
+        let first = (page.history_scroll / RH) as usize;
+        let last = (first + (r.h / RH) as usize + 2).min(n);
+        let lanes = page.graph[first..last]
+            .iter()
+            .map(|g| g.segs.iter().map(|s| s.0.max(s.1)).max().unwrap_or(0).max(g.col) + 1)
+            .max()
+            .unwrap_or(1)
+            .min(12);
+        let lane_x = |l: usize| r.x + 18.0 + l.min(11) as f32 * LANE;
+        let text_x = lane_x(lanes) + 4.0;
+        self.gfx.push_clip(r);
+        for i in first..last {
+            let y = r.y + 4.0 + i as f32 * RH - page.history_scroll;
+            let cy = y + RH / 2.0;
+            let row = Rect::new(r.x, y, r.w, RH);
+            if self.hovered(row) {
+                self.gfx.fill(row, t.hover);
+            }
+            self.hits.push((row, Target::GitCommitRow(i)));
+            let g = &page.graph[i];
+            for &(a, b, seg) in &g.segs {
+                match seg {
+                    Seg::Through => self.gfx.line(lane_x(a), y, lane_x(a), y + RH, color(a), 1.5),
+                    Seg::In => self.gfx.line(lane_x(a), y, lane_x(b), cy, color(a), 1.5),
+                    Seg::Out => self.gfx.line(lane_x(a), cy, lane_x(b), y + RH, color(b), 1.5),
+                }
+            }
+            let c = &page.log[i];
+            let head = c.refs.iter().any(|r| r.starts_with("HEAD"));
+            let node = Rect::new(lane_x(g.col) - 4.0, cy - 4.0, 8.0, 8.0);
+            self.gfx.fill(node.inset(-1.0, -1.0), t.editor_bg);
+            if head {
+                self.gfx.fill(node, t.accent);
+                self.gfx.sketch_rect(node.inset(-3.0, -3.0), t.accent, 1.0, 90 + i as u32);
+            } else {
+                self.gfx.fill(node, color(g.col));
+            }
+            // Branch / tag chips, then the subject.
+            let mut x = text_x;
+            for rf in &c.refs {
+                let (label, ink) = if let Some(b) = rf.strip_prefix("HEAD -> ") {
+                    (b.to_string(), t.accent)
+                } else if let Some(tag) = rf.strip_prefix("tag: ") {
+                    (tag.to_string(), t.git_modified)
+                } else if rf == "HEAD" {
+                    ("HEAD".to_string(), t.accent)
+                } else {
+                    (rf.clone(), t.text_muted)
+                };
+                let lw = self.gfx.measure(&label, Font::UiSmall) + 14.0;
+                let cr = Rect::new(x, y + 4.0, lw, RH - 8.0);
+                self.gfx.sketch_rect(cr, ink.alpha(0.6), 1.0, 300 + i as u32 + x as u32);
+                self.gfx.text(&label, Font::UiSmall, cr, ink, Align::Center);
+                x = cr.right() + 6.0;
+            }
+            let meta = format!("{}   {}", c.author, c.when);
+            let mw = self.gfx.measure(&meta, Font::UiSmall) + 12.0;
+            let hw = self.gfx.measure(&c.hash, Font::Mono) + 16.0;
+            let right = r.right() - 10.0;
+            self.gfx.text(&c.subject, Font::Ui, Rect::new(x, y, (right - mw - hw - x).max(0.0), RH), t.text, Align::Left);
+            self.gfx.text(&c.hash, Font::Mono, Rect::new(right - mw - hw, y, hw, RH), t.text_dim, Align::Left);
+            self.gfx.text(&meta, Font::UiSmall, Rect::new(right - mw, y, mw, RH), t.text_dim, Align::Right);
+        }
+        self.gfx.pop_clip();
     }
 
     /// Unified diff lines with old / new line numbers (git page and agent

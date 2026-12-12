@@ -142,8 +142,11 @@ pub enum Target {
     AgentCopy(usize),
     AgentCopyCode(usize, usize),
     AgentToggle(usize),
-    AgentModeMenu,
-    AgentModelMenu,
+    AgentPicker(usize),
+    AgentThread(usize),
+    AgentThreadClose(usize),
+    AgentPast(usize),
+    AgentPastToggle,
     AgentMenuItem(usize),
     AgentSelToggle,
     AgentGroup(usize),
@@ -165,6 +168,9 @@ pub enum Target {
     GitOpenFile,
     GitClose,
     GitDiff,
+    GitTab(bool),
+    GitCommitRow(usize),
+    GitCommitBack,
     // In-editor file picker.
     PickerPage,
     PickerRow(usize),
@@ -348,6 +354,8 @@ pub struct App {
     waker: window::Waker,
     git: Option<git_page::GitPage>,
     agent: Option<agent::AgentPage>,
+    /// Other threads, running on in the background.
+    agent_bg: Vec<agent::AgentPage>,
     agent_open: bool,
     agent_gen: u64,
     /// Git status letters for the rail: (folder, file -> letter, changed dirs).
@@ -479,6 +487,7 @@ impl App {
             waker: window::Waker::new(hwnd),
             git: None,
             agent: None,
+            agent_bg: Vec::new(),
             agent_open: false,
             agent_gen: 0,
             tree_git: None,
@@ -993,12 +1002,14 @@ impl App {
         if self.settings.restore_session {
             self.persist_now();
             self.agent = None; // ends the agent's process tree
+            self.agent_bg.clear();
             return true;
         }
         let dirty = self.docs.iter().filter(|d| d.is_dirty()).count();
         if dirty == 0 {
             self.persist_now();
             self.agent = None;
+            self.agent_bg.clear();
             return true;
         }
         self.prompt = Some(Prompt {
@@ -2135,6 +2146,7 @@ impl App {
             Event::SessionEnding => {
                 self.persist_now();
                 self.agent = None;
+                self.agent_bg.clear();
             }
         }
         true

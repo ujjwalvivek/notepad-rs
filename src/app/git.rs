@@ -154,9 +154,122 @@ pub fn parse_status(out: &str) -> Status {
 
 #[derive(Debug, Clone)]
 pub struct Commit {
+    /// Full id (graph links) and short id (shown).
+    pub id: String,
     pub hash: String,
+    pub parents: Vec<String>,
+    /// Decorations: "HEAD -> main", "origin/main", "tag: v1".
+    pub refs: Vec<String>,
     pub subject: String,
+    pub author: String,
     pub when: String,
+}
+
+/// How one row of the history graph is drawn: the commit's lane and the
+/// line pieces around it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GraphRow {
+    pub col: usize,
+    /// (from lane, to lane, piece)
+    pub segs: Vec<(usize, usize, Seg)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Seg {
+    /// Top edge of the row down to the commit (a lane arriving).
+    In,
+    /// The commit down to the bottom edge (its parents' lanes).
+    Out,
+    /// A lane passing by.
+    Through,
+}
+
+/// Lay commits (newest first, topological) out on lanes.
+pub fn graph(commits: &[Commit]) -> Vec<GraphRow> {
+    let mut lanes: Vec<Option<String>> = Vec::new();
+    let mut rows = Vec::with_capacity(commits.len());
+    for c in commits {
+        let col = match lanes.iter().position(|l| l.as_deref() == Some(c.id.as_str())) {
+            Some(i) => i,
+            None => match lanes.iter().position(|l| l.is_none()) {
+                Some(i) => i,
+                None => {
+                    lanes.push(None);
+                    lanes.len() - 1
+                }
+            },
+        };
+        let mut segs = Vec::new();
+        for (i, l) in lanes.iter().enumerate() {
+            if let Some(h) = l {
+                if *h == c.id {
+                    segs.push((i, col, Seg::In));
+                } else {
+                    segs.push((i, i, Seg::Through));
+                }
+            }
+        }
+        for l in lanes.iter_mut() {
+            if l.as_deref() == Some(c.id.as_str()) {
+                *l = None;
+            }
+        }
+        for (k, p) in c.parents.iter().enumerate() {
+            // A parent some lane already waits for joins that lane.
+            if let Some(j) = lanes.iter().position(|l| l.as_deref() == Some(p.as_str())) {
+                segs.push((col, j, Seg::Out));
+                continue;
+            }
+            let j = if k == 0 && lanes[col].is_none() {
+                col
+            } else {
+                match lanes.iter().position(|l| l.is_none()) {
+                    Some(j) => j,
+                    None => {
+                        lanes.push(None);
+                        lanes.len() - 1
+                    }
+                }
+            };
+            lanes[j] = Some(p.clone());
+            segs.push((col, j, Seg::Out));
+        }
+        while lanes.last().map(|l| l.is_none()).unwrap_or(false) {
+            lanes.pop();
+        }
+        rows.push(GraphRow { col, segs });
+    }
+    rows
+}
+
+/// `git show` output: the message as plain lines, then each file's diff
+/// under a file header.
+pub fn parse_show(out: &str) -> Vec<DiffLine> {
+    let (head, body) = match out.find("\ndiff --git ") {
+        Some(i) => (&out[..i], &out[i + 1..]),
+        None => (out, ""),
+    };
+    let mut v: Vec<DiffLine> = head.lines().map(|l| DiffLine { kind: LineKind::Context, old: None, new: None, text: l.to_string() }).collect();
+    let mut file: Option<String> = None;
+    let mut chunk = String::new();
+    let flush = |v: &mut Vec<DiffLine>, file: &Option<String>, chunk: &str| {
+        if let Some(f) = file {
+            v.push(DiffLine { kind: LineKind::Hunk, old: None, new: None, text: format!("▸ {f}") });
+            v.extend(parse_unified(chunk));
+        }
+    };
+    for line in body.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            flush(&mut v, &file, &chunk);
+            chunk.clear();
+            file = rest.rsplit(" b/").next().map(str::to_string);
+            continue;
+        }
+        chunk.push_str(line);
+        chunk.push('\n');
+    }
+    flush(&mut v, &file, &chunk);
+    v
 }
 
 // ------------------------------------------------------------ diffs
@@ -267,6 +380,8 @@ pub enum Job {
     /// Status + branches + recent commits.
     Refresh,
     Diff { path: String, staged: bool, untracked: bool },
+    /// One commit: message + full diff.
+    Show { id: String },
     /// Any command; `label` is shown while it runs and in the result.
     Run { args: Vec<String>, stdin: Option<String>, label: String },
 }
@@ -274,6 +389,7 @@ pub enum Job {
 pub enum Reply {
     Snapshot { root: PathBuf, status: Result<Status, String>, branches: Vec<String>, log: Vec<Commit> },
     Diff { path: String, staged: bool, lines: Vec<DiffLine> },
+    Show { id: String, lines: Vec<DiffLine> },
     Done { label: String, result: Result<String, String> },
 }
 
@@ -293,12 +409,20 @@ impl Worker {
                         let branches = run(&root, &["branch", "--format=%(refname:short)"], None)
                             .map(|o| o.lines().map(str::to_string).collect())
                             .unwrap_or_default();
-                        let log = run(&root, &["log", "-n", "12", "--format=%h%x1f%s%x1f%ar"], None)
+                        let log = run(&root, &["log", "--all", "--topo-order", "-n", "300", "--format=%H%x1f%P%x1f%h%x1f%s%x1f%an%x1f%ar%x1f%D"], None)
                             .map(|o| {
                                 o.lines()
                                     .filter_map(|l| {
                                         let mut p = l.split('\u{1f}');
-                                        Some(Commit { hash: p.next()?.into(), subject: p.next()?.into(), when: p.next().unwrap_or("").into() })
+                                        Some(Commit {
+                                            id: p.next()?.into(),
+                                            parents: p.next()?.split_whitespace().map(str::to_string).collect(),
+                                            hash: p.next()?.into(),
+                                            subject: p.next()?.into(),
+                                            author: p.next().unwrap_or("").into(),
+                                            when: p.next().unwrap_or("").into(),
+                                            refs: p.next().unwrap_or("").split(", ").filter(|r| !r.is_empty()).map(str::to_string).collect(),
+                                        })
                                     })
                                     .collect()
                             })
@@ -318,6 +442,10 @@ impl Worker {
                             run(&root, &args, None).map(|o| parse_unified(&o)).unwrap_or_default()
                         };
                         Reply::Diff { path, staged, lines }
+                    }
+                    Job::Show { id } => {
+                        let out = run(&root, &["show", "--no-ext-diff", "--format=commit %H%nAuthor: %an <%ae>%nDate:   %ad%n%n%w(0,4,4)%B", &id], None).unwrap_or_default();
+                        Reply::Show { id, lines: parse_show(&out) }
                     }
                     Job::Run { args, stdin, label } => {
                         let a: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -425,6 +553,34 @@ pub fn fetch_tree_status(folder: PathBuf, bg: Sender<Bg>, waker: Waker) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn c(id: &str, parents: &[&str]) -> Commit {
+        Commit { id: id.into(), hash: id.into(), parents: parents.iter().map(|p| p.to_string()).collect(), refs: vec![], subject: id.into(), author: String::new(), when: String::new() }
+    }
+
+    #[test]
+    fn graph_lanes_for_a_merge() {
+        // m merges b into a; both come from base.
+        let rows = graph(&[c("m", &["a", "b"]), c("b", &["base"]), c("a", &["base"]), c("base", &[])]);
+        assert_eq!(rows[0].col, 0);
+        assert_eq!(rows[0].segs, vec![(0, 0, Seg::Out), (0, 1, Seg::Out)]);
+        // b sits on lane 1 while lane 0 (waiting for a) passes by.
+        assert_eq!(rows[1].col, 1);
+        assert!(rows[1].segs.contains(&(0, 0, Seg::Through)));
+        // a joins the lane already waiting for base, so base lands there.
+        assert!(rows[2].segs.contains(&(0, 1, Seg::Out)));
+        assert_eq!(rows[3].col, 1);
+        assert_eq!(rows[3].segs, vec![(1, 1, Seg::In)]);
+    }
+
+    #[test]
+    fn show_splits_message_and_files() {
+        let out = "commit abc\nAuthor: me\n\n    Fix it\n\ndiff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -1 +1 @@\n-a\n+b\n";
+        let v = parse_show(out);
+        assert_eq!(v[0].text, "commit abc");
+        assert!(v.iter().any(|l| l.kind == LineKind::Hunk && l.text == "▸ x.rs"));
+        assert!(v.iter().any(|l| l.kind == LineKind::Added && l.text == "b"));
+    }
 
     #[test]
     fn parses_porcelain_status() {

@@ -376,6 +376,21 @@ impl Gfx {
         }
     }
 
+    /// An anti-aliased line (graph lanes).
+    pub fn line(&self, x0: f32, y0: f32, x1: f32, y1: f32, color: Color, width: f32) {
+        unsafe {
+            self.rt().SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            self.rt().DrawLine(
+                windows_numerics::Vector2 { X: x0, Y: y0 },
+                windows_numerics::Vector2 { X: x1, Y: y1 },
+                &self.brush(color),
+                width,
+                None,
+            );
+            self.rt().SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+        }
+    }
+
     /// 1-DIP outline drawn inside `r`.
     pub fn outline(&self, r: Rect, color: Color) {
         self.fill(Rect::new(r.x, r.y, r.w, 1.0), color);

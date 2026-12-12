@@ -431,7 +431,7 @@ impl App {
                     | Target::AgentSwitch | Target::AgentOption(..) | Target::AgentAuth(_) | Target::AgentLink(_) | Target::AgentDiff(..)
                     | Target::AgentEdit(_) | Target::AgentKeep(_) | Target::AgentKeepAll | Target::AgentRevert(_) | Target::AgentReviewClose
                     | Target::AgentPopup(_) | Target::AgentChipRemove(_) | Target::AgentAttach | Target::AgentSlash | Target::AgentCommand(_)
-                    | Target::AgentCopy(_) | Target::AgentCopyCode(..) | Target::AgentToggle(_) | Target::AgentModeMenu | Target::AgentModelMenu
+                    | Target::AgentCopy(_) | Target::AgentCopyCode(..) | Target::AgentToggle(_) | Target::AgentPicker(_) | Target::AgentThread(_) | Target::AgentThreadClose(_) | Target::AgentPast(_) | Target::AgentPastToggle
                     | Target::AgentMenuItem(_) | Target::AgentSelToggle | Target::AgentGroup(_) | Target::AgentCommandsToggle
             )
         {
@@ -446,7 +446,7 @@ impl App {
                 target,
                 Target::GitPage | Target::GitRow(_) | Target::GitStage(_) | Target::GitStageAll(_) | Target::GitMessage | Target::GitCommit
                     | Target::GitPull | Target::GitPush | Target::GitRefresh | Target::GitBranch | Target::GitBranchInput
-                    | Target::GitBranchItem(_) | Target::GitBranchCreate | Target::GitOpenFile | Target::GitClose | Target::GitDiff
+                    | Target::GitBranchItem(_) | Target::GitBranchCreate | Target::GitOpenFile | Target::GitClose | Target::GitDiff | Target::GitTab(_) | Target::GitCommitRow(_) | Target::GitCommitBack
             )
         {
             if button == Button::Left {
@@ -787,7 +787,7 @@ impl App {
         }
         match target {
             Some(Target::PickerRow(_) | Target::PickerPage) => self.picker_wheel(dy),
-            Some(t @ (Target::GitRow(_) | Target::GitStage(_) | Target::GitDiff | Target::GitPage)) => self.git_wheel(Some(t), dy),
+            Some(t @ (Target::GitRow(_) | Target::GitStage(_) | Target::GitDiff | Target::GitPage | Target::GitCommitRow(_))) => self.git_wheel(Some(t), dy),
             Some(
                 Target::AgentPage | Target::AgentInput | Target::AgentLink(_) | Target::AgentOption(..) | Target::AgentDiff(..) | Target::AgentCopy(_)
                 | Target::AgentCopyCode(..) | Target::AgentToggle(_) | Target::AgentGroup(_),
