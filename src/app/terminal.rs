@@ -635,7 +635,8 @@ impl App {
                     Some(_) => t.danger,
                     None => t.text_dim.alpha(0.7),
                 };
-                gfx.fill(Rect::new(body.x + 5.0, ry + (lh - 6.0) / 2.0, 6.0, 6.0), sq);
+                // A slim bar the full height of the row, flush with the tint's left edge.
+                gfx.fill(Rect::new(body.x + TINT_INSET, ry, 3.0, lh), sq);
                 let mut parts: Vec<String> = Vec::new();
                 if let Some(ms) = m.ms.filter(|ms| *ms >= 250) {
                     parts.push(fmt_ms(ms));

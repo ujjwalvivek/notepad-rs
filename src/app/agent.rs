@@ -1550,7 +1550,7 @@ impl App {
         let text_h = page.input.content_height(&self.gfx, inner_w).clamp(ui_h, ui_h * 8.0);
         let chips = mentions(&page.input.text(), &page.cwd);
         let chips_h = if chips.is_empty() { 0.0 } else { 30.0 };
-        let comp_h = 12.0 + chips_h + text_h + 10.0 + 41.0;
+        let comp_h = 12.0 + chips_h + text_h + 10.0 + 38.0;
         let comp = Rect::new(x0, bottom - comp_h, col_w, comp_h);
         let body = Rect::new(x0, y + 40.0, col_w, (comp.y - edits_h - 10.0 - (y + 40.0)).max(60.0));
 
@@ -1669,8 +1669,8 @@ impl App {
         page.input.paint(&self.gfx, &t, text_r, focused && page.review.is_none(), caret);
         self.hits.push((Rect::new(comp.x, cy - 6.0, comp.w, text_h + 12.0), Target::AgentInput));
         // Toolbar.
-        // Toolbar band: 10 px under the Send button, like the chips' top.
-        let ty = comp.bottom() - 41.0;
+        // Toolbar band: 7 px under the Send button.
+        let ty = comp.bottom() - 38.0;
         let mut tx = comp.x + 10.0;
         if let Some(name) = self.doc().path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()) {
             let on = page.include_file;
