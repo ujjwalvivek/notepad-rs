@@ -567,6 +567,15 @@ impl App {
         }
     }
 
+    /// Bring background thread `j` to the front (the visible one goes back).
+    fn agent_bring_forward(&mut self, j: usize) {
+        if j < self.agent_bg.len() {
+            let page = self.agent_bg.remove(j);
+            self.agent_to_background();
+            self.agent = Some(page);
+        }
+    }
+
     pub(super) fn toggle_agent(&mut self) {
         if self.agent_open {
             self.close_agent();
@@ -596,6 +605,21 @@ impl App {
 
     pub(super) fn start_agent(&mut self, name: String, cmd: String, resume: Resume) {
         let cwd = self.agent_cwd();
+        // Resuming a thread that is already open: show that one instead of
+        // starting a second copy of it.
+        let want = match &resume {
+            Resume::Last => last_thread(&name, &cwd),
+            Resume::Id(id) => Some(id.clone()),
+            Resume::Fresh => None,
+        };
+        if let Some(sid) = want {
+            if self.agent.as_ref().is_some_and(|p| p.name == name && p.session.as_deref() == Some(sid.as_str())) {
+                return;
+            }
+            if let Some(j) = self.agent_bg.iter().position(|p| p.name == name && p.session.as_deref() == Some(sid.as_str())) {
+                return self.agent_bring_forward(j);
+            }
+        }
         self.agent_gen += 1;
         let gen = self.agent_gen;
         let mut page = AgentPage {
@@ -1401,8 +1425,15 @@ impl App {
                 let agents = self.settings.agents.clone();
                 let i = agents.iter().position(|(n, _)| *n == page.name).map(|i| (i + 1) % agents.len().max(1)).unwrap_or(0);
                 if let Some((name, cmd)) = agents.get(i).cloned() {
-                    self.agent_to_background();
-                    self.start_agent(name, cmd, Resume::Last);
+                    // That agent already has a thread open: switch to its
+                    // latest one rather than starting another.
+                    match self.agent_bg.iter().rposition(|p| p.name == name) {
+                        Some(j) => self.agent_bring_forward(j),
+                        None => {
+                            self.agent_to_background();
+                            self.start_agent(name, cmd, Resume::Last);
+                        }
+                    }
                 }
             }
             Target::AgentOption(item, k) => {
