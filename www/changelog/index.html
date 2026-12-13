@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>notepad-rs changelog</title>
+<meta name="description" content="Every notepad-rs release, newest first.">
+<meta name="theme-color" content="#0a0a0a">
+<link rel="icon" href="/img/favicon-32.png" sizes="32x32">
+<link rel="icon" href="/img/mark.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/CascadiaMono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/site.css">
+<script src="/boot.js"></script>
+<meta property="og:title" content="notepad-rs changelog">
+<meta property="og:description" content="A mini Notepad++ that feels like a very lite Zed. Native Win32 + Direct2D, one exe.">
+<meta property="og:image" content="https://notepad.ujjwalvivek.com/img/og.png">
+<meta property="og:url" content="https://notepad.ujjwalvivek.com/changelog/">
+<meta name="twitter:card" content="summary_large_image">
+</head>
+<body>
+<div class="window">
+
+<header class="band">
+  <button class="chip crumb" data-rail aria-controls="rail" aria-expanded="false" aria-label="Pages and contents"><span class="dir">notepad-rs</span><span class="sep">/</span><b>changelog.md</b><span class="count">· 4</span></button>
+  <span class="grow"></span>
+  <button class="chip kpill" data-bar aria-label="Open the command bar"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><span>Ctrl K</span></button>
+  <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+</header>
+
+<div class="edge" aria-hidden="true"></div>
+<aside class="rail" id="rail" aria-label="Pages and contents">
+<div class="rail-in">
+  <h4>Pages</h4>
+  <a href="/"><span class="f">index.md</span>Home</a>
+  <a href="/docs/"><span class="f">docs.md</span>Docs</a>
+  <a href="/changelog/" class="on" aria-current="page"><span class="f">changelog.md</span>Changelog</a>
+  <a href="/privacy/"><span class="f">privacy.md</span>Privacy policy</a>
+  <h4>Links</h4>
+  <a href="https://github.com/ujjwalvivek/notepad-rs"><span class="f">↗</span>Source on GitHub</a>
+  <a href="https://github.com/ujjwalvivek/notepad-rs/releases/latest"><span class="f">↗</span>Latest release</a>
+</div>
+</aside>
+
+<main>
+<article class="doc">
+  <h1 class="title"><span class="md">#</span>Changelog</h1>
+  <p>Every release, newest first. Downloads and checksums are on <a href="https://github.com/ujjwalvivek/notepad-rs/releases">GitHub releases</a>. To update, replace the exe; settings and sessions carry over.</p>
+
+  <h2 id="v1.1.1"><span class="md">##</span>1.1.1 <span class="when">13 December 2026</span></h2>
+  <h3>Fixed</h3>
+  <ul>
+    <li><strong>Switching agents no longer piles up threads.</strong> Cycling between agents (for example Claude Code and opencode) used to reopen the other agent's last chat as a new thread entry every time. It now brings that agent's open thread back, and reopening a thread that is already open switches to it instead of starting a copy.</li>
+  </ul>
+  <h3>Other</h3>
+  <ul>
+    <li>notepad-rs is now MIT licensed; <code>LICENSE</code> ships in the zip.</li>
+  </ul>
+
+  <h2 id="v1.1.0"><span class="md">##</span>1.1.0 <span class="when">13 December 2026</span></h2>
+  <h3>New</h3>
+  <ul>
+    <li><strong>Delete agent threads.</strong> Hover a thread in the agent page's side panel (open or past) and click the trash icon. Open threads are closed and removed; past ones disappear from the list and stay gone after a restart. The agent's own history files are left untouched (ACP has no delete call), so a deleted thread is hidden by id.</li>
+  </ul>
+
+  <h2 id="v1.0.0"><span class="md">##</span>1.0.0 <span class="when">13 December 2026</span></h2>
+  <p>The first release: a mini Notepad++ that feels like a very lite Zed, for Windows. Native Win32 + Direct2D / DirectWrite, a single ~20 MB exe, and a window on screen in about 100 ms.</p>
+  <ul>
+    <li><strong>Canvas design.</strong> No menu bar, no tab strip, no status bar: floating hand-drawn chips, a file rail that slides in from the left edge, split panes with drag-to-split, dark / light / rose themes, smooth motion.</li>
+    <li><strong>Lite-Zed editing.</strong> Tree-sitter highlighting and folding, multi-cursor, column select, expand / shrink selection by syntax, go to symbol, sticky scroll, find / replace and find in folder, Markdown preview with images, tables and working links.</li>
+    <li><strong>Notepad++ staples.</strong> Encodings and line endings, live log tail, JSON format / minify, case and Base64 / URL transforms, inline color swatches, selection stats, session restore with unsaved edits kept.</li>
+    <li><strong>Secret masking.</strong> Tokens, keys and passwords show as a fixed-width dot chip (length hidden too) until the caret is inside them.</li>
+    <li><strong>Source control.</strong> Stage, diff, commit, branches, pull / push and a history graph, with change bars in the gutter and status in the file tree. Uses your installed <code>git</code>.</li>
+    <li><strong>Terminal.</strong> ConPTY sessions on its own VT screen, with a quiet custom prompt, per-command status bars, timing and exit codes.</li>
+    <li><strong>Agents.</strong> Claude Code and opencode over the Agent Client Protocol: parallel threads, past sessions, model / effort / mode pickers, <code>@file</code> mentions, permission prompts, and Keep / Revert review of every edit.</li>
+  </ul>
+
+</article>
+</main>
+
+
+<footer class="foot">
+  <img src="/img/mark.svg" width="22" height="22" alt="">
+  <span class="me">notepad-rs · MIT · made by <a href="https://ujjwalvivek.com">Ujjwal Vivek</a></span>
+</footer>
+<div class="status" aria-hidden="true"><span class="chip pos">0:0 top</span><span class="chip">markdown</span></div>
+
+</div>
+
+<div class="scrim"></div>
+<div class="bar" role="dialog" aria-label="Command bar">
+  <div class="in"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><input placeholder="Go to a page, section or command" aria-label="Search"><span class="hints"><b>&gt;</b> commands &nbsp;<b>@</b> sections</span></div>
+  <ul></ul>
+</div>
+<!-- Not deferred: both run before the first paint, so a page arrives whole. -->
+<script src="/site.js"></script>
+<script src="/desk.js"></script>
+</body>
+</html>

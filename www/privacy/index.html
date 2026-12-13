@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>notepad-rs privacy policy</title>
+<meta name="description" content="What notepad-rs accesses, stores and sends: no telemetry, no network of its own, local files you can delete.">
+<meta name="theme-color" content="#0a0a0a">
+<link rel="icon" href="/img/favicon-32.png" sizes="32x32">
+<link rel="icon" href="/img/mark.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/CascadiaMono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/site.css">
+<script src="/boot.js"></script>
+<meta property="og:title" content="notepad-rs privacy policy">
+<meta property="og:description" content="A mini Notepad++ that feels like a very lite Zed. Native Win32 + Direct2D, one exe.">
+<meta property="og:image" content="https://notepad.ujjwalvivek.com/img/og.png">
+<meta property="og:url" content="https://notepad.ujjwalvivek.com/privacy/">
+<meta name="twitter:card" content="summary_large_image">
+</head>
+<body>
+<div class="window">
+
+<header class="band">
+  <button class="chip crumb" data-rail aria-controls="rail" aria-expanded="false" aria-label="Pages and contents"><span class="dir">notepad-rs</span><span class="sep">/</span><b>privacy.md</b><span class="count">· 4</span></button>
+  <span class="grow"></span>
+  <button class="chip kpill" data-bar aria-label="Open the command bar"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><span>Ctrl K</span></button>
+  <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+</header>
+
+<div class="edge" aria-hidden="true"></div>
+<aside class="rail" id="rail" aria-label="Pages and contents">
+<div class="rail-in">
+  <h4>Pages</h4>
+  <a href="/"><span class="f">index.md</span>Home</a>
+  <a href="/docs/"><span class="f">docs.md</span>Docs</a>
+  <a href="/changelog/"><span class="f">changelog.md</span>Changelog</a>
+  <a href="/privacy/" class="on" aria-current="page"><span class="f">privacy.md</span>Privacy policy</a>
+  <h4>Links</h4>
+  <a href="https://github.com/ujjwalvivek/notepad-rs"><span class="f">↗</span>Source on GitHub</a>
+  <a href="https://github.com/ujjwalvivek/notepad-rs/releases/latest"><span class="f">↗</span>Latest release</a>
+</div>
+</aside>
+
+<main>
+<article class="doc">
+  <h1 class="title"><span class="md">#</span>Privacy policy</h1>
+  <p class="meta">notepad-rs · effective 14 December 2026 · applies to version 1.1.1 and later</p>
+
+  <h2 id="summary"><span class="md">##</span>In short</h2>
+  <ul>
+    <li>notepad-rs never connects to the network by itself. It has no telemetry, no analytics, no crash reporting, no accounts and no built-in updater.</li>
+    <li>It keeps a few files on your PC so it can reopen your work. They never leave your PC through notepad-rs, and you can delete them at any time.</li>
+    <li>It uses the network only through programs you choose to run from it: a coding agent, <code>git</code>, your shell, or a link you click. Those programs follow their own privacy policies.</li>
+    <li>Nobody, including the author, receives any data from notepad-rs.</li>
+  </ul>
+
+  <h2 id="who"><span class="md">##</span>Who this covers</h2>
+  <p>This policy covers the notepad-rs application for Windows, published by Ujjwal Vivek at <a href="https://github.com/ujjwalvivek/notepad-rs">github.com/ujjwalvivek/notepad-rs</a>, however you install it: from a GitHub release, from the Windows Package Manager (winget), or built from source. It also covers this website.</p>
+
+  <h2 id="access"><span class="md">##</span>What notepad-rs accesses</h2>
+  <ul>
+    <li><strong>Files you open, save or browse.</strong> notepad-rs reads and writes the files you open and save. When you open a folder, it lists that folder and reads its files to search them, to index them for <code>@file</code> mentions, and to show git status.</li>
+    <li><strong>The clipboard,</strong> when you copy, cut or paste.</li>
+    <li><strong>Programs it starts at your request:</strong> <code>git</code> for source control, your shell for the terminal, the coding agent you configure, and File Explorer or your browser when you open a folder or a link. They run under your Windows account, with your permissions.</li>
+  </ul>
+  <p>notepad-rs does not read your contacts, location, camera, microphone or other apps' data, and it does not run in the background after you close it.</p>
+
+  <h2 id="stored"><span class="md">##</span>What it stores on your PC</h2>
+  <p>All of it stays in your Windows user profile, in plain text files you can open and read:</p>
+  <div class="wide table"><table>
+    <thead><tr><th>File</th><th>Contents</th><th>Kept until</th></tr></thead>
+    <tbody>
+      <tr><td><code>%APPDATA%\notepad-rs\settings.ini</code></td><td>your settings, including agent command lines</td><td>you delete it</td></tr>
+      <tr><td><code>%APPDATA%\notepad-rs\session.txt</code></td><td>open tabs and their file paths, caret and scroll positions, window position, the open folder, and the last position in up to 200 recently closed files</td><td>rewritten on each change; older entries roll off after 200</td></tr>
+      <tr><td><code>%LOCALAPPDATA%\notepad-rs\recovery\</code></td><td>the full text of unsaved edits, so they survive a crash or restart</td><td>the tab is saved or closed</td></tr>
+      <tr><td><code>%APPDATA%\notepad-rs\agent-threads.txt</code></td><td>for each agent thread: the agent's name, the folder, the agent's session id, a title (the agent's, or the start of your first message) and the time</td><td>the 200 most recent are kept</td></tr>
+      <tr><td><code>%APPDATA%\notepad-rs\agent-threads-deleted.txt</code></td><td>session ids of threads you removed from the list</td><td>you delete it</td></tr>
+    </tbody>
+  </table></div>
+  <p>Unsaved text can contain anything you typed, including secrets, so the recovery folder deserves the same care as the files themselves. If you would rather not keep drafts or the session, set <code>restore_session = false</code> in <code>settings.ini</code>; notepad-rs then asks to save when you close it.</p>
+
+  <h2 id="network"><span class="md">##</span>Network</h2>
+  <p>notepad-rs contains no networking code and sends nothing over the network itself. Network traffic happens only through programs you start from it:</p>
+  <dl>
+    <dt>git</dt><dd>Pull, push and fetch run your installed <code>git</code> with your own remotes, configuration and credentials.</dd>
+    <dt>Terminal</dt><dd>Whatever you run in the terminal behaves as it would in any other terminal.</dd>
+    <dt>Links</dt><dd>Clicking a web link in the Markdown preview opens it in your default browser.</dd>
+    <dt>Agents</dt><dd>See below.</dd>
+  </dl>
+
+  <h2 id="agents"><span class="md">##</span>Coding agents</h2>
+  <p>The agent page is optional and does nothing until you open it. When you do, notepad-rs starts the command line from <code>settings.ini</code> (by default Claude Code through <code>npx</code>, or opencode) as a separate program and talks to it over the Agent Client Protocol on its standard input and output.</p>
+  <p>The agent then has access to:</p>
+  <ul>
+    <li>the messages you type, and the files you mention with <code>@</code>;</li>
+    <li>files it asks to read, including the unsaved text of files open in notepad-rs;</li>
+    <li>files it asks to write, after which you can keep or revert each change;</li>
+    <li>commands it asks to run, subject to the permission prompts you answer.</li>
+  </ul>
+  <p>The agent sends this to its own service (for example Anthropic for Claude Code, or the model provider you set up in opencode) under your own account with that service. Those services process and keep the data under their own privacy policies; the agents also keep their own history files on your PC. notepad-rs keeps only the thread list described above. Removing a thread in notepad-rs hides it from the list; it does not delete the agent's own history, because the protocol has no call for that.</p>
+  <p>Using <code>npx</code> downloads the agent adapter from the npm registry the first time it runs.</p>
+
+  <h2 id="updates"><span class="md">##</span>Updates</h2>
+  <p>notepad-rs never checks for updates or downloads anything by itself. You update it by replacing the exe, or through winget if you installed it that way; winget follows Microsoft's own privacy statement.</p>
+
+  <h2 id="sharing"><span class="md">##</span>Sharing and selling</h2>
+  <p>No data is collected, so none is shared, sold or used for advertising. The author has no access to anything notepad-rs stores on your PC.</p>
+
+  <h2 id="delete"><span class="md">##</span>Deleting your data</h2>
+  <p>Close notepad-rs and delete these two folders. That removes everything it stored; your own files are untouched.</p>
+<pre class="code"><span class="l">%APPDATA%\notepad-rs</span><span class="l">%LOCALAPPDATA%\notepad-rs</span></pre>
+  <p>Uninstalling through winget, or deleting the exe, does not remove these folders, so that a reinstall keeps your settings.</p>
+
+  <h2 id="site"><span class="md">##</span>This website</h2>
+  <p>notepad.ujjwalvivek.com is a static site served by Cloudflare. It sets no cookies, runs no analytics and loads nothing from other sites. Cloudflare processes standard request data such as IP addresses to deliver and protect the site, under its own privacy policy.</p>
+
+  <h2 id="changes"><span class="md">##</span>Changes to this policy</h2>
+  <p>If a new version of notepad-rs stores or sends anything not described here, this page is updated with that release, and the change is noted in the <a href="/changelog/">changelog</a>. The history of this page is in the repository under <code>www/privacy/</code>.</p>
+
+  <h2 id="contact"><span class="md">##</span>Contact</h2>
+  <p>Questions about this policy: open an issue at <a href="https://github.com/ujjwalvivek/notepad-rs/issues">github.com/ujjwalvivek/notepad-rs/issues</a>, or write through <a href="https://ujjwalvivek.com">ujjwalvivek.com</a>.</p>
+
+</article>
+</main>
+
+
+<footer class="foot">
+  <img src="/img/mark.svg" width="22" height="22" alt="">
+  <span class="me">notepad-rs · MIT · made by <a href="https://ujjwalvivek.com">Ujjwal Vivek</a></span>
+</footer>
+<div class="status" aria-hidden="true"><span class="chip pos">0:0 top</span><span class="chip">markdown</span></div>
+
+</div>
+
+<div class="scrim"></div>
+<div class="bar" role="dialog" aria-label="Command bar">
+  <div class="in"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><input placeholder="Go to a page, section or command" aria-label="Search"><span class="hints"><b>&gt;</b> commands &nbsp;<b>@</b> sections</span></div>
+  <ul></ul>
+</div>
+<!-- Not deferred: both run before the first paint, so a page arrives whole. -->
+<script src="/site.js"></script>
+<script src="/desk.js"></script>
+</body>
+</html>

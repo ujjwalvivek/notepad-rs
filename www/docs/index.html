@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>notepad-rs docs</title>
+<meta name="description" content="How to install, use and configure notepad-rs: command bar, rail, editing, terminal, git, agents, settings and data locations.">
+<meta name="theme-color" content="#0a0a0a">
+<link rel="icon" href="/img/favicon-32.png" sizes="32x32">
+<link rel="icon" href="/img/mark.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/CascadiaMono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/site.css">
+<script src="/boot.js"></script>
+<meta property="og:title" content="notepad-rs docs">
+<meta property="og:description" content="A mini Notepad++ that feels like a very lite Zed. Native Win32 + Direct2D, one exe.">
+<meta property="og:image" content="https://notepad.ujjwalvivek.com/img/og.png">
+<meta property="og:url" content="https://notepad.ujjwalvivek.com/docs/">
+<meta name="twitter:card" content="summary_large_image">
+</head>
+<body>
+<div class="window">
+
+<header class="band">
+  <button class="chip crumb" data-rail aria-controls="rail" aria-expanded="false" aria-label="Pages and contents"><span class="dir">notepad-rs</span><span class="sep">/</span><b>docs.md</b><span class="count">· 4</span></button>
+  <span class="grow"></span>
+  <button class="chip kpill" data-bar aria-label="Open the command bar"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><span>Ctrl K</span></button>
+  <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+</header>
+
+<div class="edge" aria-hidden="true"></div>
+<aside class="rail" id="rail" aria-label="Pages and contents">
+<div class="rail-in">
+  <h4>Pages</h4>
+  <a href="/"><span class="f">index.md</span>Home</a>
+  <a href="/docs/" class="on" aria-current="page"><span class="f">docs.md</span>Docs</a>
+  <a href="/changelog/"><span class="f">changelog.md</span>Changelog</a>
+  <a href="/privacy/"><span class="f">privacy.md</span>Privacy policy</a>
+  <h4>Links</h4>
+  <a href="https://github.com/ujjwalvivek/notepad-rs"><span class="f">↗</span>Source on GitHub</a>
+  <a href="https://github.com/ujjwalvivek/notepad-rs/releases/latest"><span class="f">↗</span>Latest release</a>
+</div>
+</aside>
+
+<main>
+<article class="doc">
+  <h1 class="title"><span class="md">#</span>Docs</h1>
+  <p>Everything notepad-rs does, on one page. Press <kbd>Ctrl K</kbd> and type <code>@</code> to jump to a section, or rest the pointer on the left edge for the contents.</p>
+
+  <h2 id="install"><span class="md">##</span>Install</h2>
+  <ol>
+    <li>Download <code>notepad-rs-v1.1.1-windows-x64.exe</code> from the <a href="https://github.com/ujjwalvivek/notepad-rs/releases/latest">latest release</a>. The zip next to it holds the same exe with the README and license.</li>
+    <li>Put it anywhere. <code>%LOCALAPPDATA%\Programs\Notepad\notepad-rs.exe</code> works well; it needs no admin rights there.</li>
+    <li>Open files with it: drag them onto the exe, use <em>Open with</em> in File Explorer, or run <code>notepad-rs a.txt b.rs</code>.</li>
+  </ol>
+  <p>Requirements: Windows 10 or 11, x64. <code>git</code> on PATH for source control. Node.js for the Claude Code agent; opencode needs only its own CLI.</p>
+  <p>Each release lists SHA-256 checksums in <code>SHA256SUMS.txt</code>. To check a download in PowerShell:</p>
+<pre class="code"><span class="l"><span class="p">&gt;</span> Get-FileHash .\notepad-rs-v1.1.1-windows-x64.exe</span></pre>
+
+  <h3 id="update">Update and remove</h3>
+  <p>To update, close notepad-rs and replace the exe; settings, open tabs and drafts carry over. To remove it, delete the exe and, if you want nothing left behind, the two folders listed under <a href="#data">Where your data lives</a>.</p>
+
+  <h3 id="default">Open text files with it</h3>
+  <p>notepad-rs does not register itself for any file type. To make it the default for <code>.txt</code>, <code>.log</code> or anything else, right-click a file, choose <em>Open with</em>, then <em>Choose another app</em>, pick notepad-rs and select <em>Always</em>.</p>
+
+  <h2 id="canvas"><span class="md">##</span>The canvas</h2>
+  <p>The window is the document. The only chrome is a few chips floating over the text:</p>
+  <dl>
+    <dt>Breadcrumb</dt><dd>Top left: folder and file name. A dot and a number mean unsaved changes and the tab count.</dd>
+    <dt>Ctrl K pill</dt><dd>Top right: opens the command bar.</dd>
+    <dt>Traffic lights</dt><dd>Squared minimize, maximize and close.</dd>
+    <dt>Footer chips</dt><dd>Bottom right: <code>line:col</code>, selection counts, file size and language. Click to go to a line or change the language, encoding or line endings. The source control, terminal and agent chips toggle their pages.</dd>
+  </dl>
+  <p>Tap <kbd>Alt</kbd> and the breadcrumb turns into the classic File, Edit, Selection and View menus.</p>
+
+  <h2 id="command-bar"><span class="md">##</span>Command bar</h2>
+  <p><kbd>Ctrl K</kbd> (or <kbd>Ctrl P</kbd>) opens one bar for everything. What you type first decides what it searches:</p>
+  <div class="wide table"><table><tbody>
+    <tr><td><code>name</code></td><td>open files and recently closed files, most recent first</td></tr>
+    <tr><td><code>&gt;</code></td><td>every command, the same list as <kbd>Ctrl Shift P</kbd></td></tr>
+    <tr><td><code>@</code></td><td>a symbol in this file: functions, types, Markdown headings</td></tr>
+    <tr><td><code>:42</code> <code>:42:7</code></td><td>go to a line, and optionally a column</td></tr>
+    <tr><td><code>/text</code></td><td>find in this file</td></tr>
+    <tr><td><code>#text</code></td><td>find in every file of the open folder; results open as a tab</td></tr>
+  </tbody></table></div>
+  <p>With the bar empty, <kbd>Enter</kbd> flips back to the previous file.</p>
+
+  <h2 id="rail"><span class="md">##</span>Rail and split</h2>
+  <p>Rest the pointer on the left edge and the rail slides in: open files on top, the open folder below, with a filter that searches the whole folder. <kbd>Ctrl B</kbd> pins it. Drag rows to reorder them. Hover a folder for a terminal opened right there.</p>
+  <p><kbd>Ctrl \</kbd> splits the page: the same file twice with independent carets, or two files side by side. You can also drag a file from the rail onto the page. <kbd>F6</kbd> moves between panes.</p>
+
+  <h2 id="editing"><span class="md">##</span>Editing</h2>
+  <div class="wide table"><table><tbody>
+    <tr><td><kbd>Ctrl D</kbd> <kbd>Ctrl Shift L</kbd></td><td>add the next occurrence as a cursor, or all of them</td></tr>
+    <tr><td><kbd>Ctrl Alt ↑↓</kbd> <kbd>Ctrl click</kbd></td><td>add a caret above, below or anywhere</td></tr>
+    <tr><td><kbd>Alt drag</kbd></td><td>column selection</td></tr>
+    <tr><td><kbd>Alt Shift →</kbd> <kbd>Alt Shift ←</kbd></td><td>expand or shrink the selection by syntax: word, expression, brackets, block</td></tr>
+    <tr><td><kbd>Alt ↑↓</kbd> <kbd>Ctrl Shift D</kbd> <kbd>Ctrl Shift K</kbd></td><td>move, duplicate, delete lines</td></tr>
+    <tr><td><kbd>Ctrl /</kbd></td><td>toggle comments</td></tr>
+    <tr><td><kbd>Ctrl Shift [</kbd> <kbd>Ctrl Shift ]</kbd> <kbd>Alt 0</kbd></td><td>fold, unfold, fold all</td></tr>
+    <tr><td><kbd>Ctrl F2</kbd> <kbd>F2</kbd></td><td>toggle a bookmark, go to the next one</td></tr>
+    <tr><td><kbd>Alt Z</kbd></td><td>word wrap for this tab</td></tr>
+    <tr><td><kbd>Ctrl =</kbd> <kbd>Ctrl -</kbd> <kbd>Ctrl 0</kbd></td><td>zoom</td></tr>
+    <tr><td><kbd>Ctrl Shift T</kbd></td><td>reopen the last closed file</td></tr>
+  </tbody></table></div>
+  <p>Selecting a word highlights its other occurrences, Notepad++ style. From the command bar: UPPER, lower, Title, snake_case and camelCase; Base64 and URL encode and decode; JSON format and minify. The footer counts what you select. Color literals in CSS, JSON, TOML, YAML, INI and HTML get a small swatch.</p>
+  <p>Highlighting uses tree-sitter for Rust, Python, JavaScript, TypeScript, JSON, TOML, HTML, CSS, C, C++, C#, Go, Bash, YAML, Lua and Markdown, plus a small line-based highlighter for SQL, INI, Batch, PowerShell and logs.</p>
+
+  <h2 id="find"><span class="md">##</span>Find and replace</h2>
+  <p><kbd>Ctrl F</kbd> opens a floating find panel that searches as you type; <kbd>Ctrl H</kbd> adds replace. <kbd>Alt C</kbd>, <kbd>Alt W</kbd> and <kbd>Alt R</kbd> toggle case, whole word and regex. Matches show as ticks on the scrollbar. <kbd>F3</kbd> and <kbd>Shift F3</kbd> step through them, <kbd>Ctrl G</kbd> goes to a line.</p>
+
+  <h2 id="files"><span class="md">##</span>Files, encodings and big logs</h2>
+  <p>notepad-rs reads and writes UTF-8 with or without a BOM, UTF-16 LE and BE, and Windows-1252, and keeps CRLF, LF or CR line endings byte for byte. Change either from the footer. Saves are atomic: the new text goes to a temporary file that then replaces the old one. A file changed on disk by another program reloads, unless you have unsaved edits in it.</p>
+  <p>Only visible lines are laid out and highlighted, so a 100 MB, 850K-line log opens in about a second. <em>Follow File</em> (or <code>follow</code> in the footer) tails a growing file like <code>tail -f</code>, with errors and warnings colored.</p>
+  <p>Open, Save As and Open Folder use notepad-rs's own picker, laid out like File Explorer: places and drives, a clickable path, Name, Modified and Size. Type to filter or paste a path.</p>
+
+  <h2 id="session"><span class="md">##</span>Sessions and recovery</h2>
+  <p>Like Windows 11 Notepad, closing notepad-rs never asks to save. Your tabs, carets and unsaved edits come back on the next start, even after a crash or a restart of Windows. Drafts of unsaved text are written in the background as you type and deleted once the tab is saved or closed. Turn this off with <code>restore_session = false</code>.</p>
+  <p>notepad-rs runs as one instance: opening another file sends it to the window already open.</p>
+
+  <h2 id="secrets"><span class="md">##</span>Secret masking</h2>
+  <p>Values that look like secrets are drawn as a fixed 8-dot chip: known token formats (GitHub, OpenAI, Anthropic, AWS, Slack, Stripe, JWTs and more), values assigned to keys such as <code>password</code>, <code>token</code> or <code>api_key</code> in any syntax, URL passwords, and random-looking strings. Placeholders, <code>$ENV</code> references and code identifiers are left alone.</p>
+  <p>A secret shows plainly while the caret or a selection touches it. The eye after the line number pins a line visible. Copy and paste always use the real text. Turn masking off with <code>mask_secrets = false</code>.</p>
+
+  <h2 id="markdown"><span class="md">##</span>Markdown preview</h2>
+  <p>The eye chip at the top opens a live preview beside a Markdown file: headings, lists, tables, code, local images, and links. A link to another file opens that file.</p>
+
+  <h2 id="terminal"><span class="md">##</span>Terminal</h2>
+  <p><kbd>Ctrl `</kbd> opens a shell in place of the text, in the open folder or else the current file's folder. It runs PowerShell 7 if installed, else Windows PowerShell, else cmd; set <code>terminal_shell</code> to use another. <kbd>Ctrl Shift T</kbd> adds a session, <kbd>Ctrl Shift W</kbd> closes one, <kbd>Ctrl Tab</kbd> switches. Sessions keep running while the page is closed.</p>
+  <p>The terminal is drawn by notepad-rs on Windows' pseudoconsole: 256 and true color, the alternate screen for vim, less and MS Edit, 10K lines of scrollback, selection and copy and paste. <kbd>Ctrl C</kbd> copies when text is selected and interrupts otherwise.</p>
+  <p>PowerShell and cmd get a quiet one-line prompt after your profile loads: folder, branch and an accent arrow. Each command gets a status square, its time and its exit code. <code>terminal_prompt = own</code> keeps your profile's prompt instead (oh-my-posh and the like).</p>
+
+  <h2 id="git"><span class="md">##</span>Source control</h2>
+  <p><kbd>Ctrl Shift G</kbd>, or the branch chip in the footer, opens source control in place of the text: stage and unstage, diffs, commit, switch or create branches, pull, push and a history graph. Change bars sit in the gutter and status letters in the rail. It runs your installed <code>git</code>, with your own configuration and credentials.</p>
+
+  <h2 id="agents"><span class="md">##</span>Agents</h2>
+  <p><kbd>Ctrl Shift A</kbd> opens a coding agent as a full page, over the Agent Client Protocol (ACP). Out of the box that is Claude Code, through Zed's ACP adapter, which needs Node.js, or opencode. You type in a composer with <code>@file</code> mentions and <code>/commands</code>; a side panel shows activity, context use, the plan and the files changed. Permission prompts ask before the agent acts, and every file it wrote can be kept or reverted.</p>
+  <p>Agents are command lines in <code>settings.ini</code>:</p>
+<pre class="code"><span class="l">agent.claude = npx -y @agentclientprotocol/claude-agent-acp</span><span class="l">agent.opencode = opencode acp</span></pre>
+  <p>Agents listed there replace the defaults, in order, and the first is the default. The agent runs as its own program under your account and talks to its own service with its own sign-in. notepad-rs keeps a short list of threads so you can reopen them; the trash icon on a thread removes it from the list. See the <a href="/privacy/#agents">privacy policy</a> for what an agent can see.</p>
+
+  <h2 id="settings"><span class="md">##</span>Settings</h2>
+  <p><kbd>Ctrl ,</kbd> opens <code>settings.ini</code> in a tab. Save it and the changes apply at once.</p>
+  <div class="wide table"><table>
+    <thead><tr><th>Key</th><th>Default</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td><code>font_size</code></td><td class="num">13</td><td>editor font size in points, 8 to 40</td></tr>
+      <tr><td><code>theme</code></td><td class="num">dark</td><td><code>dark</code>, <code>light</code> or <code>rose</code></td></tr>
+      <tr><td><code>word_wrap</code></td><td class="num">true</td><td>wrap long lines in new tabs</td></tr>
+      <tr><td><code>show_whitespace</code></td><td class="num">false</td><td>dots for spaces, arrows for tabs</td></tr>
+      <tr><td><code>restore_session</code></td><td class="num">true</td><td>reopen tabs and unsaved changes on the next start</td></tr>
+      <tr><td><code>rail</code></td><td class="num">auto</td><td><code>auto</code> slides in from the left edge, <code>pinned</code> stays open</td></tr>
+      <tr><td><code>mask_secrets</code></td><td class="num">true</td><td>hide secrets behind dots until you click in</td></tr>
+      <tr><td><code>sticky_scroll</code></td><td class="num">true</td><td>keep the enclosing function, class or section at the top</td></tr>
+      <tr><td><code>terminal_shell</code></td><td class="num">empty</td><td>shell command line; empty picks PowerShell 7, Windows PowerShell, then cmd</td></tr>
+      <tr><td><code>terminal_prompt</code></td><td class="num">notepad</td><td><code>notepad</code> for the built-in prompt, <code>own</code> for your profile's</td></tr>
+      <tr><td><code>agent.&lt;name&gt;</code></td><td class="num">claude, opencode</td><td>a coding agent's command line</td></tr>
+    </tbody>
+  </table></div>
+
+  <h2 id="data"><span class="md">##</span>Where your data lives</h2>
+  <div class="wide table"><table>
+    <thead><tr><th>File</th><th>Holds</th></tr></thead>
+    <tbody>
+      <tr><td><code>%APPDATA%\notepad-rs\settings.ini</code></td><td>your settings</td></tr>
+      <tr><td><code>%APPDATA%\notepad-rs\session.txt</code></td><td>open tabs and their paths, carets, scroll, window position, the open folder, and the last position in up to 200 closed files</td></tr>
+      <tr><td><code>%LOCALAPPDATA%\notepad-rs\recovery\</code></td><td>drafts of unsaved text, one file per edited tab</td></tr>
+      <tr><td><code>%APPDATA%\notepad-rs\agent-threads.txt</code></td><td>the last 200 agent threads: agent, folder, session id, title, time</td></tr>
+      <tr><td><code>%APPDATA%\notepad-rs\agent-threads-deleted.txt</code></td><td>ids of threads you removed from the list</td></tr>
+    </tbody>
+  </table></div>
+  <p>Delete both <code>notepad-rs</code> folders to reset everything. Nothing else is written outside the files you save.</p>
+
+  <h2 id="notepad"><span class="md">##</span>Replace Windows Notepad everywhere</h2>
+  <p>File associations cover double-clicks. To also catch <code>notepad</code> in Win+R, <em>Edit</em> on scripts and programs that start Notepad themselves, the repository has <code>scripts/redirect-notepad.ps1</code>. It adds a <code>Debugger</code> value under Image File Execution Options for <code>notepad.exe</code>, the same mechanism Notepad++ uses, and needs an Administrator PowerShell. Nothing in System32 is touched.</p>
+<pre class="code"><span class="l"><span class="p">&gt;</span> .\redirect-notepad.ps1          <span class="c"># redirect to notepad-rs</span></span><span class="l"><span class="p">&gt;</span> .\redirect-notepad.ps1 -Undo    <span class="c"># remove only the values it added</span></span></pre>
+  <div class="note"><b>Run <code>-Undo</code> before you delete or move notepad-rs.</b> The redirect points at the exe's path; if the exe is gone, Windows can no longer start Notepad until the value is removed.</div>
+
+  <h2 id="build"><span class="md">##</span>Build from source</h2>
+  <p>Requires stable Rust (<code>x86_64-pc-windows-msvc</code>) and the Visual Studio Build Tools, since the tree-sitter grammars are C.</p>
+<pre class="code"><span class="l"><span class="p">&gt;</span> cargo run --release                 <span class="c"># build and launch</span></span><span class="l"><span class="p">&gt;</span> cargo run --release -- a.txt b.rs   <span class="c"># open files</span></span><span class="l"><span class="p">&gt;</span> cargo test --release                <span class="c"># text core, editor, keymap, session tests</span></span></pre>
+  <p>The architecture and the decisions behind it are in <a href="https://github.com/ujjwalvivek/notepad-rs/blob/main/docs/design.md">docs/design.md</a>. Bugs and ideas go to <a href="https://github.com/ujjwalvivek/notepad-rs/issues">GitHub issues</a>.</p>
+
+</article>
+</main>
+
+
+<footer class="foot">
+  <img src="/img/mark.svg" width="22" height="22" alt="">
+  <span class="me">notepad-rs · MIT · made by <a href="https://ujjwalvivek.com">Ujjwal Vivek</a></span>
+</footer>
+<div class="status" aria-hidden="true"><span class="chip pos">0:0 top</span><span class="chip">markdown</span></div>
+
+</div>
+
+<div class="scrim"></div>
+<div class="bar" role="dialog" aria-label="Command bar">
+  <div class="in"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><input placeholder="Go to a page, section or command" aria-label="Search"><span class="hints"><b>&gt;</b> commands &nbsp;<b>@</b> sections</span></div>
+  <ul></ul>
+</div>
+<!-- Not deferred: both run before the first paint, so a page arrives whole. -->
+<script src="/site.js"></script>
+<script src="/desk.js"></script>
+</body>
+</html>

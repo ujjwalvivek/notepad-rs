@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>notepad-rs: a mini Notepad++ that feels like a very lite Zed</title>
+<meta name="description" content="A native Windows text editor in a single 22 MB exe. About 100 ms to a painted window, opens 100 MB logs, multi-cursor, tree-sitter highlighting, terminal, lite git and coding agents.">
+<meta name="theme-color" content="#0a0a0a">
+<link rel="icon" href="/img/favicon-32.png" sizes="32x32">
+<link rel="icon" href="/img/mark.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/CascadiaMono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/site.css">
+<script src="/boot.js"></script>
+<meta property="og:title" content="notepad-rs">
+<meta property="og:description" content="A mini Notepad++ that feels like a very lite Zed. Native Win32 + Direct2D, one exe.">
+<meta property="og:image" content="https://notepad.ujjwalvivek.com/img/og.png">
+<meta property="og:url" content="https://notepad.ujjwalvivek.com/">
+<meta name="twitter:card" content="summary_large_image">
+</head>
+<body>
+<div class="window">
+
+<header class="band">
+  <button class="chip crumb" data-rail aria-controls="rail" aria-expanded="false" aria-label="Pages and contents"><span class="dir">notepad-rs</span><span class="sep">/</span><b>index.md</b><span class="count">· 4</span></button>
+  <span class="grow"></span>
+  <button class="chip kpill" data-bar aria-label="Open the command bar"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><span>Ctrl K</span></button>
+  <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+</header>
+
+<div class="edge" aria-hidden="true"></div>
+<aside class="rail" id="rail" aria-label="Pages and contents">
+<div class="rail-in">
+  <h4>Pages</h4>
+  <a href="/" class="on" aria-current="page"><span class="f">index.md</span>Home</a>
+  <a href="/docs/"><span class="f">docs.md</span>Docs</a>
+  <a href="/changelog/"><span class="f">changelog.md</span>Changelog</a>
+  <a href="/privacy/"><span class="f">privacy.md</span>Privacy policy</a>
+  <h4>Links</h4>
+  <a href="https://github.com/ujjwalvivek/notepad-rs"><span class="f">↗</span>Source on GitHub</a>
+  <a href="https://github.com/ujjwalvivek/notepad-rs/releases/latest"><span class="f">↗</span>Latest release</a>
+</div>
+</aside>
+
+<main>
+<article class="doc">
+
+  <div class="hero">
+    <img src="/img/mark.svg" width="112" height="112" alt="The notepad-rs mascot: a notepad page with crab eyes and pincers">
+    <div>
+      <h1>notepad-rs<span class="caret"></span></h1>
+      <p>A mini Notepad++ that feels like a very lite Zed.<br>The window is the document: no menu row, no tab strip, no status bar.</p>
+    </div>
+  </div>
+
+  <p class="stats"><b>~100 ms</b> to a painted window<span class="dot">·</span><b>22 MB</b> single exe<span class="dot">·</span>opens <b>100 MB</b> logs<span class="dot">·</span>native Win32 + Direct2D</p>
+
+  <div class="get">
+    <a class="btn" href="https://github.com/ujjwalvivek/notepad-rs/releases/download/v1.1.1/notepad-rs-v1.1.1-windows-x64.exe">
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 2v9M4 7l4 4 4-4M2 14h12"/></svg>
+      Download for Windows <small>v1.1.1 · x64</small>
+    </a>
+    <div class="cmd"><span class="p">&gt;</span><span class="t">winget install ujjwalvivek.notepad-rs</span><span class="tag">SOON</span><button class="copy" data-copy="winget install ujjwalvivek.notepad-rs">copy</button></div>
+  </div>
+  <p class="fine">Windows 10 or 11, x64. One exe, no installer: put it anywhere and open files with it. <a href="https://github.com/ujjwalvivek/notepad-rs/releases/latest">All releases</a> · <a href="/changelog/">what's new</a> · MIT licensed.</p>
+
+  <div class="bleed hero-shot">
+    <figure class="shot">
+      <img src="/img/canvas.webp" width="1100" height="720" alt="notepad-rs showing Rust code edge to edge, with a breadcrumb chip, a Ctrl K pill and squared window buttons as the only chrome">
+    </figure>
+  </div>
+
+  <h2 id="idea"><span class="md">##</span>The idea</h2>
+  <p>Most editors still wear the 1995 layout: menus, then tabs, then a status bar, then window buttons. notepad-rs keeps only the text and puts everything else one gesture away.</p>
+  <p>A few hand-drawn chips float over the page: the breadcrumb, a <kbd>Ctrl K</kbd> pill and squared traffic lights on top, and <code>line:col</code>, size and language at the bottom. Click any of them to change it. This page works the same way: try <kbd>Ctrl K</kbd>, or rest the pointer on the left edge.</p>
+
+  <div class="wide pair">
+    <figure class="shot">
+      <img src="/img/command-bar.webp" width="1100" height="720" loading="lazy" alt="The command bar open over a README, listing open files">
+      <figcaption><b>Command bar</b><span class="k">Ctrl K</span></figcaption>
+    </figure>
+    <div>
+      <h3><span class="n">01</span>One command bar</h3>
+      <p>Type a file name. <code>&gt;</code> for commands, <code>@</code> for a symbol in this file, <code>:42</code> to jump to a line, <code>/text</code> to find, <code>#text</code> to search the whole folder.</p>
+      <p>Most recently used files come first, and <kbd>Enter</kbd> flips back to the previous one.</p>
+    </div>
+  </div>
+
+  <div class="wide pair flip">
+    <figure class="shot">
+      <img src="/img/rail.webp" width="1100" height="720" loading="lazy" alt="The rail open on the left with open files and a folder tree, and two files split side by side">
+      <figcaption><b>Rail</b><span class="k">Ctrl B pins</span></figcaption>
+    </figure>
+    <div>
+      <h3><span class="n">02</span>Rail on demand</h3>
+      <p>Rest the pointer on the left edge and the explorer slides in: open files and the open folder in one view, with a filter box that searches the whole folder.</p>
+      <p>Drag to reorder. Drag a file onto the page to split.</p>
+    </div>
+  </div>
+
+  <div class="wide pair">
+    <figure class="shot">
+      <img src="/img/terminal.webp" width="1100" height="720" loading="lazy" alt="The terminal page with git log output, per-command status bars, timings and an exit code chip">
+      <figcaption><b>Terminal</b><span class="k">Ctrl `</span></figcaption>
+    </figure>
+    <div>
+      <h3><span class="n">03</span>A terminal in place of the text</h3>
+      <p>Your shell on Windows' pseudoconsole, drawn by notepad-rs: 256 and true color, the alternate screen for vim and less, 10K lines of scrollback.</p>
+      <p>A quiet one-line prompt marks every command with a status square, its time and its exit code. Sessions keep running while the page is closed.</p>
+    </div>
+  </div>
+
+  <h2 id="secrets"><span class="md">##</span>Secrets stay secret</h2>
+  <p>Known token formats, values of <code>password</code> and <code>api_key</code> style keys in any syntax, URL passwords and random-looking strings are drawn as a fixed 8-dot chip, so even their length stays hidden. Screen sharing an <code>.env</code> is safe. Click a value below to see it, the way the caret does in the editor.</p>
+<pre class="code"><span class="l"><span class="c"># app.env (all values fake)</span></span><span class="l">APP_NAME=notepad-rs</span><span class="l">PORT=<span class="n">8080</span></span><span class="l"><span class="eye">◉</span>GITHUB_TOKEN=<button class="secret" data-v="ghp_k3Jq9XbT0aLp2VwRm8sYc4NzE1uQd7"></button></span><span class="l"><span class="eye">◉</span>OPENAI_API_KEY=<span class="s">"</span><button class="secret" data-v="sk-proj-8fHq2LxN0vRt5WzK"></button><span class="s">"</span></span><span class="l">DATABASE_URL=postgres://admin:<button class="secret" data-v="hunter2-but-longer"></button>@db.local:<span class="n">5432</span>/app</span><span class="l">LOG_LEVEL=info</span></pre>
+
+  <h2 id="features"><span class="md">##</span>What it does</h2>
+
+  <div class="wide grid">
+    <div class="cell"><h3><i></i>Editing, lite Zed</h3><p>Multi-cursor (<kbd>Ctrl D</kbd>, <kbd>Ctrl Alt ↑↓</kbd>), <kbd>Alt</kbd>+drag column select, smart indent, comment toggle, move and duplicate lines, expand selection by syntax.</p></div>
+    <div class="cell"><h3><i></i>Notepad++ soul</h3><p>Tree-sitter highlighting for 20+ languages, folding, bookmarks, word wrap, whitespace view, zoom, split view, smart highlight of the selected word.</p></div>
+    <div class="cell"><h3><i></i>Files done right</h3><p>UTF-8 with or without BOM, UTF-16 LE/BE and Windows-1252, CRLF / LF / CR kept byte for byte. Atomic saves. Reloads files changed on disk.</p></div>
+    <div class="cell"><h3><i></i>Never lose text</h3><p>Like Windows 11 Notepad: tabs and unsaved edits come back on the next start, even after a crash.</p></div>
+    <div class="cell"><h3><i></i>Big files</h3><p>Only visible lines are laid out and highlighted. A 100 MB, 850K-line log loads in about 0.2 s of work. <code>follow</code> tails it like <code>tail -f</code>.</p></div>
+    <div class="cell"><h3><i></i>Lite git</h3><p>Stage, unstage, diff, commit, branches, pull and push, change bars in the gutter and status letters in the rail. Uses your installed <code>git</code>.</p></div>
+    <div class="cell"><h3><i></i>Coding agents</h3><p>Claude Code or opencode as a full page over the Agent Client Protocol, with <code>@file</code> mentions, permission prompts and Keep / Revert for every file the agent wrote.</p></div>
+    <div class="cell"><h3><i></i>No OS dialogs</h3><p>Open, Save As and Open Folder are drawn in the editor, laid out like File Explorer, keyboard first. Tap <kbd>Alt</kbd> and the classic menus are still there.</p></div>
+  </div>
+
+  <div class="wide pair flip">
+    <figure class="shot">
+      <img src="/img/markdown.webp" width="1100" height="720" loading="lazy" alt="A Markdown file with a live preview beside it, showing a table and images">
+      <figcaption><b>Markdown preview</b><span class="k">the eye chip</span></figcaption>
+    </figure>
+    <div>
+      <h3><span class="n">04</span>Markdown, previewed</h3>
+      <p>The eye chip opens a live preview beside the text: tables, local images, and links that open the file they point to.</p>
+    </div>
+  </div>
+
+  <div class="wide pair">
+    <figure class="shot">
+      <img src="/img/find.webp" width="1100" height="720" loading="lazy" alt="The floating find panel with matches marked on the scrollbar">
+      <figcaption><b>Find</b><span class="k">Ctrl F · Ctrl H</span></figcaption>
+    </figure>
+    <div>
+      <h3><span class="n">05</span>Find, and find in folder</h3>
+      <p>Incremental find with case, whole word and regex, match ticks on the scrollbar, replace one or all.</p>
+      <p><code>#text</code> in the command bar searches every file in the open folder; results open as a tab and <kbd>Enter</kbd> on a line jumps there.</p>
+    </div>
+  </div>
+
+  <h2 id="speed"><span class="md">##</span>Fast on purpose</h2>
+  <p>notepad-rs started on GPUI and was rewritten on raw Win32 and Direct2D, with its own tiny renderer. Measured on a Ryzen desktop:</p>
+  <div class="wide table">
+    <table>
+      <thead><tr><th>&nbsp;</th><th>GPUI version</th><th>Now</th></tr></thead>
+      <tbody>
+        <tr><td>Process start to window shown</td><td class="old">580–880 ms</td><td class="num">75–150 ms</td></tr>
+        <tr><td>Exe size</td><td class="old">62 MB</td><td class="num">22.5 MB</td></tr>
+        <tr><td>10 MB log open</td><td class="old">slow</td><td class="num">~110–170 ms</td></tr>
+        <tr><td>100 MB, 850K lines open</td><td class="old">not practical</td><td class="num">~0.45–1 s</td></tr>
+        <tr><td>Frame, paint and present</td><td class="old">–</td><td class="num">1.5–1.8 ms median</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>The rules that keep it there: work only on visible lines, one edit path for every change, startup work in parallel, and never block typing. The details are in <a href="https://github.com/ujjwalvivek/notepad-rs/blob/main/docs/design.md">docs/design.md</a>.</p>
+
+  <h2 id="keys"><span class="md">##</span>The few keys worth knowing</h2>
+  <div class="wide table">
+    <table>
+      <tbody>
+        <tr><td><kbd>Ctrl K</kbd></td><td>files, <code>&gt;</code> commands, <code>@</code> symbols, <code>:</code> line, <code>/</code> find, <code>#</code> in folder</td></tr>
+        <tr><td><kbd>Left edge</kbd> <kbd>Ctrl B</kbd></td><td>show the rail, pin it</td></tr>
+        <tr><td><kbd>Ctrl \</kbd></td><td>split, or drag a file onto the page</td></tr>
+        <tr><td><kbd>Ctrl D</kbd></td><td>add the next match as another cursor</td></tr>
+        <tr><td><kbd>Ctrl `</kbd> <kbd>Ctrl Shift G</kbd> <kbd>Ctrl Shift A</kbd></td><td>terminal, source control, agent</td></tr>
+        <tr><td><kbd>Alt</kbd></td><td>the classic File / Edit / Selection / View menus</td></tr>
+        <tr><td><kbd>Ctrl ,</kbd></td><td>settings, a plain <code>settings.ini</code> that applies on save</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>Everything else is in the <a href="/docs/">docs</a>.</p>
+
+  <h2 id="get"><span class="md">##</span>Get it</h2>
+  <p>Download <code>notepad-rs-v1.1.1-windows-x64.exe</code> from the <a href="https://github.com/ujjwalvivek/notepad-rs/releases/latest">latest release</a>, put it anywhere (for example <code>%LOCALAPPDATA%\Programs\Notepad\</code>) and open files with it. To update, replace the exe; settings and sessions carry over. <code>SHA256SUMS.txt</code> on each release lists the checksums.</p>
+  <p>notepad-rs has no telemetry and never connects to the network by itself. What it keeps on your PC, and how to remove it, is in the <a href="/privacy/">privacy policy</a>.</p>
+
+</article>
+</main>
+
+
+<footer class="foot">
+  <img src="/img/mark.svg" width="22" height="22" alt="">
+  <span class="me">notepad-rs · MIT · made by <a href="https://ujjwalvivek.com">Ujjwal Vivek</a></span>
+</footer>
+<div class="status" aria-hidden="true"><span class="chip pos">0:0 top</span><span class="chip">markdown</span></div>
+
+</div>
+
+<div class="scrim"></div>
+<div class="bar" role="dialog" aria-label="Command bar">
+  <div class="in"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><input placeholder="Go to a page, section or command" aria-label="Search"><span class="hints"><b>&gt;</b> commands &nbsp;<b>@</b> sections</span></div>
+  <ul></ul>
+</div>
+<!-- Not deferred: both run before the first paint, so a page arrives whole. -->
+<script src="/site.js"></script>
+<script src="/desk.js"></script>
+</body>
+</html>
