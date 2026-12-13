@@ -1,7 +1,8 @@
 // The desk around the window: small hand-drawn doodles that sway a little, and now and
 // then one pings a neighbour with a short run of dots. Drawn on a canvas behind the
 // window; only the space outside the frame is used. Reduced motion: drawn once, still.
-// Without JS, site.css shows the same doodles as a static tile (img/scribbles.svg).
+// Without JS, site.css shows the same doodles as a static tile (img/scribbles.svg), built
+// from the list below by scripts/scribbles-tile.mjs: rerun it after changing the list.
 (() => {
   const INK = "#2c2c2c";
   const WARM = "rgba(242, 106, 58, 0.45)";
