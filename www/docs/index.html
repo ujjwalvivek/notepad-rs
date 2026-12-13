@@ -48,13 +48,13 @@
 
   <h2 id="install"><span class="md">##</span>Install</h2>
   <ol>
-    <li>Download <code>notepad-rs-v1.1.1-windows-x64.exe</code> from the <a href="https://github.com/ujjwalvivek/notepad-rs/releases/latest">latest release</a>. The zip next to it holds the same exe with the README and license.</li>
+    <li>Download <code>notepad-rs-v1.1.2-windows-x64.exe</code> from the <a href="https://github.com/ujjwalvivek/notepad-rs/releases/latest">latest release</a>. The zip next to it holds the same exe with the README and license.</li>
     <li>Put it anywhere. <code>%LOCALAPPDATA%\Programs\Notepad\notepad-rs.exe</code> works well; it needs no admin rights there.</li>
     <li>Open files with it: drag them onto the exe, use <em>Open with</em> in File Explorer, or run <code>notepad-rs a.txt b.rs</code>.</li>
   </ol>
   <p>Requirements: Windows 10 or 11, x64. <code>git</code> on PATH for source control. Node.js for the Claude Code agent; opencode needs only its own CLI.</p>
   <p>Each release lists SHA-256 checksums in <code>SHA256SUMS.txt</code>. To check a download in PowerShell:</p>
-<pre class="code"><span class="l"><span class="p">&gt;</span> Get-FileHash .\notepad-rs-v1.1.1-windows-x64.exe</span></pre>
+<pre class="code"><span class="l"><span class="p">&gt;</span> Get-FileHash .\notepad-rs-v1.1.2-windows-x64.exe</span></pre>
 
   <h3 id="update">Update and remove</h3>
   <p>To update, close notepad-rs and replace the exe; settings, open tabs and drafts carry over. To remove it, delete the exe and, if you want nothing left behind, the two folders listed under <a href="#data">Where your data lives</a>.</p>
