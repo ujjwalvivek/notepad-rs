@@ -44,7 +44,7 @@
 <main>
 <article class="doc">
   <h1 class="title"><span class="md">#</span>Privacy policy</h1>
-  <p class="meta">notepad-rs · effective 14 December 2026 · applies to version 1.1.1 and later</p>
+  <p class="meta">notepad-rs · effective 31 December 2026 · applies to version 1.1.1 and later</p>
 
   <h2 id="summary"><span class="md">##</span>In short</h2>
   <ul>
@@ -77,6 +77,7 @@
       <tr><td><code>%APPDATA%\notepad-rs\agent-threads-deleted.txt</code></td><td>session ids of threads you removed from the list</td><td>you delete it</td></tr>
     </tbody>
   </table></div>
+  <p>If you use <em>Replace Windows Notepad</em>, Windows also keeps a machine-wide registry value with the path of your notepad-rs exe, written with your administrator approval. The same command removes it.</p>
   <p>Unsaved text can contain anything you typed, including secrets, so the recovery folder deserves the same care as the files themselves. If you would rather not keep drafts or the session, set <code>restore_session = false</code> in <code>settings.ini</code>; notepad-rs then asks to save when you close it.</p>
 
   <h2 id="network"><span class="md">##</span>Network</h2>
@@ -107,7 +108,7 @@
   <p>No data is collected, so none is shared, sold or used for advertising. The author has no access to anything notepad-rs stores on your PC.</p>
 
   <h2 id="delete"><span class="md">##</span>Deleting your data</h2>
-  <p>Close notepad-rs and delete these two folders. That removes everything it stored; your own files are untouched.</p>
+  <p>Close notepad-rs and delete these two folders. That removes everything it stored; your own files are untouched. If you turned on <em>Replace Windows Notepad</em>, restore Notepad from the app first.</p>
 <pre class="code"><span class="l">%APPDATA%\notepad-rs</span><span class="l">%LOCALAPPDATA%\notepad-rs</span></pre>
   <p>Uninstalling through winget, or deleting the exe, does not remove these folders, so that a reinstall keeps your settings.</p>
 

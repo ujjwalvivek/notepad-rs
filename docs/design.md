@@ -1,6 +1,6 @@
 # notepad-rs — Design
 
-A mini Notepad++ that feels like a very lite Zed: native, single exe,
+A native text editor for Windows: single exe,
 instant start, squared/dense/dark UI, and an editor that stays fast on
 100 MB logs. Windows only.
 
@@ -10,7 +10,7 @@ instant start, squared/dense/dark UI, and an editor that stays fast on
 | --- | --- | --- |
 | UI stack | Our own: Win32 window + Direct2D/DirectWrite (`gfx`), immediate-mode painting with per-frame hit regions | GPUI cost 270–480 ms platform init + 200–300 ms gpui-kit init and a 62 MB exe. Same GPUI look, ~10× faster start |
 | Renderer | Software Direct2D target (`NOTEPAD_GPU=1` opts into hardware) | Creating a hardware target loads the GPU driver: ~400 ms cold. Editor frames are 1–2 ms in software |
-| Editor | Own (lite-Zed): ropey rope, transactional undo, multi-cursor, only visible lines laid out | gpui-component's editor targeted ≤50K lines; ours opens a 100 MB / 850K-line log |
+| Editor | Own: ropey rope, transactional undo, multi-cursor, only visible lines laid out | gpui-component's editor targeted ≤50K lines; ours opens a 100 MB / 850K-line log |
 | Highlighting | tree-sitter (curated grammars, viewport-only queries) + a tiny line-based "lite" highlighter for SQL/INI/Batch/PowerShell/Log | The SQL grammar alone was 13 MB of tables |
 | Look | Canvas: the window is the document. No menu row / tab strip / status bar; hand-drawn icons; squared traffic lights; one neutral grey ramp per theme (GPUI Default Dark/Light colors, Cascadia Mono 13/20) | "Menus, then tabs, then buttons" is the 1995 layout; everything else is one gesture away |
 | Navigation | Rail on demand (left-edge dwell, Ctrl+B pins), Ctrl+K command bar (files / `>` / `:` / `/`), Alt shows the classic menus | Zero chrome while writing, still discoverable |
@@ -71,22 +71,24 @@ Rules that keep it fast and correct:
 | | GPUI version | Now |
 | --- | --- | --- |
 | Process start → window shown | 580–880 ms | 75–150 ms |
-| Exe size | 62 MB | 22.5 MB |
+| Exe size | 62 MB | 20.4 MB |
 | 10 MB log open | slow (widget limit) | ~110–170 ms |
 | 100 MB / 850K lines open | not practical | ~0.45–1 s (load ≈ 210 ms) |
 | Frame (paint + present) | — | median 1.5–1.8 ms |
 
 `NOTEPAD_PROFILE=1` prints startup markers to stderr; `NOTEPAD_INSTANCE=x`
-runs an isolated instance (own mutex/window class) for testing.
+runs a separate instance (own mutex/window class) for testing. Settings,
+session and drafts are still shared: point `APPDATA` and `LOCALAPPDATA` at
+scratch folders too.
 
 ## Scope
 
-Keep (the Notepad++ soul): tabs + session restore, syntax highlighting,
+Keep: tabs + session restore, syntax highlighting,
 find/replace (regex, incremental), go to line, folding, bookmarks,
 column (Alt+drag) selection, multi-cursor, word wrap, whitespace view,
 zoom, encoding/EOL preservation and conversion, external-change reload.
 
-Lite-Zed touches: command palette (Ctrl+Shift+P), Ctrl+D next occurrence,
+Editing extras: command palette (Ctrl+Shift+P), Ctrl+D next occurrence,
 move/duplicate lines, smart indent, comment toggle, settings as a file
 (Ctrl+, opens `settings.ini`; saving applies it).
 
@@ -96,9 +98,15 @@ a joined rail row), drag-reorder in the rail, welcome page.
 Out (add only if genuinely missed): LSP, plugins, macros, multi-file find,
 minimap.
 
-## Phase 4 — replace Notepad (on hold)
+## Replace Windows Notepad
 
-Installer, default-app registration, `App Paths\notepad.exe` redirect.
+`platform/notepad.rs` sets a `Debugger` value under Image File Execution
+Options for `notepad.exe` (every filter subkey on Windows 11). The key is
+machine-wide, so the app starts itself elevated with `--redirect-notepad
+on|off`; that process writes or removes the values and exits. Restoring
+removes only values that point at notepad-rs.
+
+On hold: installer, default-app registration.
 **Never** overwrite `C:\Windows\System32\notepad.exe`.
 
 ## History

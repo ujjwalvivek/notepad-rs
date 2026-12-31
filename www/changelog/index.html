@@ -46,10 +46,16 @@
   <h1 class="title"><span class="md">#</span>Changelog</h1>
   <p>Every release, newest first. Downloads and checksums are on <a href="https://github.com/ujjwalvivek/notepad-rs/releases">GitHub releases</a>. To update, replace the exe; settings and sessions carry over.</p>
 
-  <h2 id="v1.1.3"><span class="md">##</span>1.1.3 <span class="when">31 December 2026</span></h2>
+  <h2 id="v1.2.0"><span class="md">##</span>1.2.0 <span class="when">31 December 2026</span></h2>
+  <h3>New</h3>
+  <ul>
+    <li><strong>Replace Windows Notepad from the app.</strong> The command, in the command bar and the File menu, makes everything that starts Notepad open notepad-rs, and restores Notepad again. Windows asks for administrator approval. It works however you installed notepad-rs.</li>
+  </ul>
   <h3>Changed</h3>
   <ul>
-    <li>Only the app's description text changed.</li>
+    <li>The separate <code>redirect-notepad.ps1</code> script is gone. The command also turns off a redirect the script made.</li>
+    <li>New wording for the app's description, and the menu entry is now <em>About notepad-rs</em>.</li>
+    <li>The <a href="/privacy/">privacy policy</a> now covers the registry value this command writes.</li>
   </ul>
 
   <h2 id="v1.1.2"><span class="md">##</span>1.1.2 <span class="when">14 December 2026</span></h2>

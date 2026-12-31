@@ -6,7 +6,7 @@
 
 <p align="center">
   A native text editor for Windows.<br>
-  Git, a terminal and optional ACP. One 20 MB exe.
+  Git, a terminal and optional ACP.
 </p>
 
 <p align="center">
@@ -145,11 +145,9 @@ restore, rail, secret masking, sticky scroll, terminal shell and prompt.
 
 File associations cover double-clicks. To also catch `notepad` in Win+R,
 right-click > *Edit* on scripts, and apps that launch Notepad themselves,
-run once from an elevated PowerShell (undo with `-Undo`):
-
-```powershell
-.\scripts\redirect-notepad.ps1
-```
+run *Replace Windows Notepad* from the command bar (`Ctrl+Shift+P`) or the
+File menu. Windows asks for administrator approval once. The same command
+restores Notepad; do that before you move, delete or uninstall notepad-rs.
 
 ## Build
 
