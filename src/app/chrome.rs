@@ -497,8 +497,8 @@ impl App {
         // Hand-drawn orange stroke under the wordmark.
         let ww = self.gfx.measure("notepad-rs", Font::Display);
         self.gfx.sketch_line(cx - ww / 2.0 + 6.0, cx + ww / 2.0 - 6.0, wy + 42.0, t.accent.alpha(0.75), 1.8, 77);
-        self.gfx.text("a mini Notepad++", Font::UiSmall, Rect::new(0.0, wy + 52.0, RAIL_W, 16.0), t.text_dim, Align::Center);
-        self.gfx.text("a very lite Zed", Font::UiSmall, Rect::new(0.0, wy + 68.0, RAIL_W, 16.0), t.text_dim, Align::Center);
+        self.gfx.text("native text editor", Font::UiSmall, Rect::new(0.0, wy + 52.0, RAIL_W, 16.0), t.text_dim, Align::Center);
+        self.gfx.text("for Windows", Font::UiSmall, Rect::new(0.0, wy + 68.0, RAIL_W, 16.0), t.text_dim, Align::Center);
         let v = format!("v{}", env!("CARGO_PKG_VERSION"));
         let vw = self.gfx.measure(&v, Font::UiSmall) + 16.0;
         let vr = Rect::new(cx - vw / 2.0, wy + 94.0, vw, 20.0);

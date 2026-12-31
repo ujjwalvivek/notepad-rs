@@ -156,7 +156,7 @@ impl Settings {
              terminal_prompt = {}\n\
              \n\
              # Coding agents for Ctrl+Shift+A (Agent Client Protocol). agent.<name> = command line;\n\
-             # the first is the default. Claude Code runs through Zed's ACP adapter (needs Node.js).\n\
+             # the first is the default. Claude Code runs through the ACP adapter (needs Node.js).\n\
              {}",
             self.font_size,
             self.theme.as_str(),

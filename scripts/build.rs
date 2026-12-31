@@ -6,7 +6,7 @@ fn main() {
     let mut res = winres::WindowsResource::new();
     res.set_icon("assets/brand/notepad-rs.ico")
         .set("ProductName", "notepad-rs")
-        .set("FileDescription", "notepad-rs - a mini Notepad++, a very lite Zed")
+        .set("FileDescription", "notepad-rs")
         .set("OriginalFilename", "notepad-rs.exe")
         .set_manifest(MANIFEST);
     res.compile().expect("failed to compile Windows resources (winres)");

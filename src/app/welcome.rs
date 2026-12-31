@@ -47,7 +47,7 @@ impl App {
         self.gfx.draw_bgra(BRAND, Rect::new(x, y, 64.0, 64.0));
         self.gfx.text("notepad-rs", Font::Display, Rect::new(x + 82.0, y + 2.0, col_w - 82.0, 44.0), t.text, Align::Left);
         self.gfx.text(
-            "A mini Notepad++ that feels like a very lite Zed.",
+            "A native text editor for Windows.",
             Font::Ui,
             Rect::new(x + 84.0, y + 44.0, col_w - 84.0, 22.0),
             t.text_muted,
