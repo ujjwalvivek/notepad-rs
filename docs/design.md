@@ -106,7 +106,10 @@ machine-wide, so the app starts itself elevated with `--redirect-notepad
 on|off`; that process writes or removes the values and exits. Restoring
 removes only values that point at notepad-rs.
 
-On hold: installer, default-app registration.
+`platform/explorer.rs` adds the right-click entry, Open with and Default apps
+registration, all per user. It never sets itself as a default.
+
+On hold: installer.
 **Never** overwrite `C:\Windows\System32\notepad.exe`.
 
 ## History

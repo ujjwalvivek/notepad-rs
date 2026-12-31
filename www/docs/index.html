@@ -168,7 +168,10 @@
       <tr><td><code>%APPDATA%\notepad-rs\agent-threads-deleted.txt</code></td><td>ids of threads you removed from the list</td></tr>
     </tbody>
   </table></div>
-  <p>Delete both <code>notepad-rs</code> folders to reset everything. Nothing else is written outside the files you save, except the registry value behind <a href="#notepad">Replace Windows Notepad</a> if you turn it on.</p>
+  <p>Delete both <code>notepad-rs</code> folders to reset everything. Nothing else is written outside the files you save, except the registry values behind <a href="#explorer">Add to File Explorer</a> and <a href="#notepad">Replace Windows Notepad</a> if you turn them on.</p>
+
+  <h2 id="explorer"><span class="md">##</span>Open files from File Explorer</h2>
+  <p>Run <em>Add to File Explorer</em> from the command bar (<kbd>Ctrl Shift P</kbd>) or the File menu. It puts <em>Open with notepad-rs</em> on the right-click menu (under <em>Show more options</em> on Windows 11) and lists notepad-rs in Windows Settings, <em>Apps, Default apps</em>, where you can make it the default for text and code files. It needs no administrator approval and never changes your defaults itself. The same command removes it; do that before you uninstall.</p>
 
   <h2 id="notepad"><span class="md">##</span>Replace Windows Notepad everywhere</h2>
   <p>File associations cover double-clicks. To also catch <code>notepad</code> in Win+R, <em>Edit</em> on scripts and programs that start Notepad themselves, run <em>Replace Windows Notepad</em> from the command bar (<kbd>Ctrl Shift P</kbd>) or the File menu. Windows asks for administrator approval once. It adds a <code>Debugger</code> value under Image File Execution Options for <code>notepad.exe</code>; nothing in System32 is touched. The same command restores Notepad.</p>

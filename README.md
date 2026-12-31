@@ -141,6 +141,13 @@ Settings live in `settings.ini` (`Ctrl+,` opens it in a tab; saving applies
 it): font size, theme (`dark`, `light`, `rose`), wrap, whitespace, session
 restore, rail, secret masking, sticky scroll, terminal shell and prompt.
 
+### Open files from File Explorer
+
+*Add to File Explorer* (command bar or File menu) puts *Open with notepad-rs*
+on the right-click menu and lists notepad-rs in Windows' Default apps, where
+you can make it the default for text and code files. On Windows 11 the entry
+is under *Show more options*. The same command removes it.
+
 ### Replace Windows Notepad everywhere
 
 File associations cover double-clicks. To also catch `notepad` in Win+R,
