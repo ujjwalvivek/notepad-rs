@@ -68,3 +68,34 @@ jobs:
             dist/*.exe
             dist/*.zip
             dist/SHA256SUMS.txt
+
+  # Opens the update pull request on microsoft/winget-pkgs. Needs the secret
+  # WINGET_TOKEN: a classic GitHub token with the public_repo scope. Without
+  # it this job only says so.
+  winget:
+    needs: release
+    if: github.event_name == 'push'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fill in the manifests
+        shell: pwsh
+        run: |
+          $v = $env:GITHUB_REF_NAME.TrimStart('v')
+          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$v/notepad-rs-v$v-windows-x64.exe"
+          Invoke-WebRequest $url -OutFile notepad-rs.exe
+          $sha = (Get-FileHash notepad-rs.exe -Algorithm SHA256).Hash
+          .github\winget\fill.ps1 -Version $v -Sha256 $sha -Date (Get-Date -Format 'yyyy-MM-dd') -Out manifest
+
+      - name: Submit to winget
+        shell: pwsh
+        env:
+          WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if (-not $env:WINGET_CREATE_GITHUB_TOKEN) { Write-Host '::warning::WINGET_TOKEN is not set: winget was not updated'; exit 0 }
+          Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
+          .\wingetcreate.exe submit --no-open --prtitle "New version: ujjwalvivek.notepad-rs version $($env:GITHUB_REF_NAME.TrimStart('v'))" manifest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
