@@ -98,6 +98,7 @@ pub enum Command {
     SetIndent(bool, usize),
     ReopenWithEncoding(Encoding),
     About,
+    ReplaceNotepad,
     OpenFolder,
     FindInFolder,
     ToggleMarkdownPreview,
@@ -214,6 +215,7 @@ pub static COMMANDS: &[CommandInfo] = cmds! {
     SetIndent(false, 4), "Indent Using Spaces: 4", [];
     SetIndent(true, 4), "Indent Using Tabs", [];
     About, "About notepad-rs", [];
+    ReplaceNotepad, "Replace Windows Notepad…", [];
     OpenFolder, "Open Folder…", [];
     FindInFolder, "Find in Folder…", ["ctrl+shift+f"];
     ToggleMarkdownPreview, "Markdown Preview", ["ctrl+shift+v"];

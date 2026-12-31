@@ -4,6 +4,7 @@ use crate::ui::theme::ThemeName;
 use super::commands::{self, Command, Command::*};
 use super::{App, Focus, Menu, MenuEntry, MenuKind, StatusItem, Target, HEADER_H};
 use crate::gfx::{Align, Font, Icon, Rect};
+use crate::platform::notepad;
 use crate::text::encoding::{Encoding, Eol};
 use crate::text::syntax;
 
@@ -26,6 +27,7 @@ pub const MENU_BAR: &[(&str, &[Option<Command>])] = &[
             None,
             Some(OpenSettingsFile),
             Some(ToggleRestoreSession),
+            Some(ReplaceNotepad),
             None,
             Some(Exit),
         ],
@@ -137,6 +139,7 @@ impl App {
             ToggleSecrets => self.settings.mask_secrets,
             ToggleSticky => self.settings.sticky_scroll,
             ToggleFollow => self.docs[self.active].follow,
+            ReplaceNotepad => notepad::status() == notepad::Redirect::Here,
             _ => false,
         };
         let label = match cmd {

@@ -1,4 +1,4 @@
-//! notepad-rs: a mini Notepad++ that feels like a very lite Zed.
+//! notepad-rs: a native text editor for Windows.
 //!
 //! Layers (bottom up):
 //! - `text`     rope buffer + undo, encodings, tree-sitter syntax, search
@@ -25,7 +25,7 @@ mod ui;
 
 use std::path::PathBuf;
 
-use platform::{instance, window};
+use platform::{instance, notepad, window};
 
 /// Startup profiling: `NOTEPAD_PROFILE=1` prints "[  12ms] label @epoch"
 /// lines to stderr.
@@ -40,7 +40,12 @@ pub fn prof(label: &str) {
 
 fn main() {
     prof("main start");
-    let files = cli_targets(std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect());
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    // Elevated for one registry write (Replace Windows Notepad): no window.
+    if let Some(code) = notepad::run_helper(&args) {
+        std::process::exit(code);
+    }
+    let files = cli_targets(args);
 
     // NOTEPAD_INSTANCE isolates test instances from the user's real one.
     let instance_id = std::env::var("NOTEPAD_INSTANCE").unwrap_or_default();

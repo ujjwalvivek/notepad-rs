@@ -61,6 +61,8 @@ const TIMER_GIT: usize = 10;
 
 /// Results from background threads, drained on `Event::Wake`.
 pub enum Bg {
+    /// Replace Windows Notepad finished: (turning on, result).
+    Notepad(bool, crate::platform::notepad::Outcome),
     GitBase { doc: u64, base: Option<std::sync::Arc<Vec<u64>>> },
     GitMarks { doc: u64, version: u64, marks: Vec<(usize, crate::text::diff::Mark)> },
     Git(git::Reply),
@@ -283,6 +285,7 @@ pub struct Menu {
 pub enum PromptKind {
     CloseTab(u64),
     CloseWindow,
+    Notepad,
 }
 
 pub struct Prompt {
@@ -677,6 +680,16 @@ impl App {
                     }
                     self.tree_git = Some((folder, files, dirs));
                 }
+                Bg::Notepad(on, outcome) => {
+                    use crate::platform::notepad::Outcome;
+                    self.set_status(match outcome {
+                        Outcome::Done if on => "Notepad now opens notepad-rs".into(),
+                        Outcome::Done => "Windows Notepad restored".into(),
+                        Outcome::Declined => "Nothing changed: administrator approval was declined".into(),
+                        Outcome::Failed(e) => format!("Couldn't change it: {e}"),
+                    });
+                    host.set_timer(TIMER_STATUS, 4000);
+                }
                 Bg::Term { .. } => {}
             }
         }
@@ -1014,6 +1027,7 @@ impl App {
                 }
             }
             (PromptKind::CloseTab(id), _) => App::close_by_id(self, host, id),
+            (PromptKind::Notepad, l) => self.set_notepad(l != "Restore Notepad"),
             (PromptKind::CloseWindow, "Save All") => {
                 let mut ok = true;
                 for i in 0..self.docs.len() {
@@ -1040,6 +1054,43 @@ impl App {
                 host.destroy();
             }
         }
+    }
+
+    fn ask_replace_notepad(&mut self) {
+        use crate::platform::notepad::{self, Redirect};
+        let name = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let (title, message, buttons) = match notepad::status() {
+            Redirect::Here => (
+                "Restore Windows Notepad?",
+                "Notepad opens notepad-rs now. Restoring makes it open Windows Notepad again. Windows will ask for administrator approval.".to_string(),
+                vec!["Restore Notepad", "Cancel"],
+            ),
+            Redirect::OtherCopy(p) => (
+                "Notepad opens another copy of notepad-rs",
+                format!("{}\nWindows will ask for administrator approval.", p.display()),
+                vec!["Use This Copy", "Restore Notepad", "Cancel"],
+            ),
+            Redirect::OtherApp(p) => (
+                "Replace Windows Notepad?",
+                format!("Notepad opens {} now; it will open this copy of notepad-rs instead. Restore it before you move or delete this exe. Windows will ask for administrator approval.", name(&p)),
+                vec!["Replace", "Cancel"],
+            ),
+            Redirect::Off => (
+                "Replace Windows Notepad?",
+                "Anything that starts Notepad will open this copy of notepad-rs. Restore it before you move or delete this exe. Windows will ask for administrator approval.".to_string(),
+                vec!["Replace", "Cancel"],
+            ),
+        };
+        self.prompt = Some(Prompt { kind: PromptKind::Notepad, title: title.into(), message, buttons, default: 0 });
+    }
+
+    /// The administrator prompt blocks, so it runs off the UI thread.
+    fn set_notepad(&mut self, on: bool) {
+        let (tx, waker, owner) = (self.bg_tx.clone(), self.waker, self.hwnd.0 as isize);
+        std::thread::spawn(move || {
+            let _ = tx.send(Bg::Notepad(on, crate::platform::notepad::set_elevated(owner, on)));
+            waker.wake();
+        });
     }
 
     fn on_close_requested(&mut self) -> bool {
@@ -1964,6 +2015,7 @@ impl App {
                 ed.view.invalidate();
             }
             About => self.open_welcome(),
+            ReplaceNotepad => self.ask_replace_notepad(),
             OpenFolder => self.open_picker(picker::PickMode::Folder, ""),
             FindInFolder => self.open_bar("#"),
             ToggleMarkdownPreview => {
