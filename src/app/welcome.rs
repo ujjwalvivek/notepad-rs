@@ -1,5 +1,5 @@
 //! Welcome / About page: the one place with branding. Opens on first run
-//! and from "Welcome / About" (command bar, View menu).
+//! and from "About notepad-rs" (command bar, View menu).
 
 use super::commands::{self, Command};
 use super::{App, Target, BRAND};

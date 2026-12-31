@@ -213,7 +213,7 @@ pub static COMMANDS: &[CommandInfo] = cmds! {
     SetIndent(false, 2), "Indent Using Spaces: 2", [];
     SetIndent(false, 4), "Indent Using Spaces: 4", [];
     SetIndent(true, 4), "Indent Using Tabs", [];
-    About, "Welcome / About notepad-rs", [];
+    About, "About notepad-rs", [];
     OpenFolder, "Open Folder…", [];
     FindInFolder, "Find in Folder…", ["ctrl+shift+f"];
     ToggleMarkdownPreview, "Markdown Preview", ["ctrl+shift+v"];
