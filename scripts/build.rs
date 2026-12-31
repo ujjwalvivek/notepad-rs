@@ -6,6 +6,8 @@ fn main() {
     let mut res = winres::WindowsResource::new();
     res.set_icon("assets/brand/notepad-rs.ico")
         .set("ProductName", "notepad-rs")
+        .set("CompanyName", "Ujjwal Vivek")
+        .set("LegalCopyright", "(c) 2026 Ujjwal Vivek")
         .set("FileDescription", "notepad-rs")
         .set("OriginalFilename", "notepad-rs.exe")
         .set_manifest(MANIFEST);
