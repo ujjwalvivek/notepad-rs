@@ -12,7 +12,7 @@
 <link rel="stylesheet" href="/site.css">
 <script src="/boot.js"></script>
 <meta property="og:title" content="notepad-rs docs">
-<meta property="og:description" content="A mini Notepad++ that feels like a very lite Zed. Native Win32 + Direct2D, one exe.">
+<meta property="og:description" content="A native text editor for Windows. Git, a terminal and optional ACP. One 20 MB exe.">
 <meta property="og:image" content="https://notepad.ujjwalvivek.com/img/og.png">
 <meta property="og:url" content="https://notepad.ujjwalvivek.com/docs/">
 <meta name="twitter:card" content="summary_large_image">
@@ -48,13 +48,13 @@
 
   <h2 id="install"><span class="md">##</span>Install</h2>
   <ol>
-    <li>Download <code>notepad-rs-v1.1.2-windows-x64.exe</code> from the <a href="https://github.com/ujjwalvivek/notepad-rs/releases/latest">latest release</a>. The zip next to it holds the same exe with the README and license.</li>
+    <li>Download <code>notepad-rs-v1.1.3-windows-x64.exe</code> from the <a href="https://github.com/ujjwalvivek/notepad-rs/releases/latest">latest release</a>. The zip next to it holds the same exe with the README and license.</li>
     <li>Put it anywhere. <code>%LOCALAPPDATA%\Programs\Notepad\notepad-rs.exe</code> works well; it needs no admin rights there.</li>
     <li>Open files with it: drag them onto the exe, use <em>Open with</em> in File Explorer, or run <code>notepad-rs a.txt b.rs</code>.</li>
   </ol>
   <p>Requirements: Windows 10 or 11, x64. <code>git</code> on PATH for source control. Node.js for the Claude Code agent; opencode needs only its own CLI.</p>
   <p>Each release lists SHA-256 checksums in <code>SHA256SUMS.txt</code>. To check a download in PowerShell:</p>
-<pre class="code"><span class="l"><span class="p">&gt;</span> Get-FileHash .\notepad-rs-v1.1.2-windows-x64.exe</span></pre>
+<pre class="code"><span class="l"><span class="p">&gt;</span> Get-FileHash .\notepad-rs-v1.1.3-windows-x64.exe</span></pre>
 
   <h3 id="update">Update and remove</h3>
   <p>To update, close notepad-rs and replace the exe; settings, open tabs and drafts carry over. To remove it, delete the exe and, if you want nothing left behind, the two folders listed under <a href="#data">Where your data lives</a>.</p>
@@ -102,7 +102,7 @@
     <tr><td><kbd>Ctrl =</kbd> <kbd>Ctrl -</kbd> <kbd>Ctrl 0</kbd></td><td>zoom</td></tr>
     <tr><td><kbd>Ctrl Shift T</kbd></td><td>reopen the last closed file</td></tr>
   </tbody></table></div>
-  <p>Selecting a word highlights its other occurrences, Notepad++ style. From the command bar: UPPER, lower, Title, snake_case and camelCase; Base64 and URL encode and decode; JSON format and minify. The footer counts what you select. Color literals in CSS, JSON, TOML, YAML, INI and HTML get a small swatch.</p>
+  <p>Selecting a word highlights its other occurrences. From the command bar: UPPER, lower, Title, snake_case and camelCase; Base64 and URL encode and decode; JSON format and minify. The footer counts what you select. Color literals in CSS, JSON, TOML, YAML, INI and HTML get a small swatch.</p>
   <p>Highlighting uses tree-sitter for Rust, Python, JavaScript, TypeScript, JSON, TOML, HTML, CSS, C, C++, C#, Go, Bash, YAML, Lua and Markdown, plus a small line-based highlighter for SQL, INI, Batch, PowerShell and logs.</p>
 
   <h2 id="find"><span class="md">##</span>Find and replace</h2>
@@ -133,7 +133,7 @@
   <p><kbd>Ctrl Shift G</kbd>, or the branch chip in the footer, opens source control in place of the text: stage and unstage, diffs, commit, switch or create branches, pull, push and a history graph. Change bars sit in the gutter and status letters in the rail. It runs your installed <code>git</code>, with your own configuration and credentials.</p>
 
   <h2 id="agents"><span class="md">##</span>Agents</h2>
-  <p><kbd>Ctrl Shift A</kbd> opens a coding agent as a full page, over the Agent Client Protocol (ACP). Out of the box that is Claude Code, through Zed's ACP adapter, which needs Node.js, or opencode. You type in a composer with <code>@file</code> mentions and <code>/commands</code>; a side panel shows activity, context use, the plan and the files changed. Permission prompts ask before the agent acts, and every file it wrote can be kept or reverted.</p>
+  <p><kbd>Ctrl Shift A</kbd> opens a coding agent as a full page, over the Agent Client Protocol (ACP). Out of the box that is Claude Code, through the ACP adapter, which needs Node.js, or opencode. You type in a composer with <code>@file</code> mentions and <code>/commands</code>; a side panel shows activity, context use, the plan and the files changed. Permission prompts ask before the agent acts, and every file it wrote can be kept or reverted.</p>
   <p>Agents are command lines in <code>settings.ini</code>:</p>
 <pre class="code"><span class="l">agent.claude = npx -y @agentclientprotocol/claude-agent-acp</span><span class="l">agent.opencode = opencode acp</span></pre>
   <p>Agents listed there replace the defaults, in order, and the first is the default. The agent runs as its own program under your account and talks to its own service with its own sign-in. notepad-rs keeps a short list of threads so you can reopen them; the trash icon on a thread removes it from the list. See the <a href="/privacy/#agents">privacy policy</a> for what an agent can see.</p>
@@ -171,7 +171,7 @@
   <p>Delete both <code>notepad-rs</code> folders to reset everything. Nothing else is written outside the files you save.</p>
 
   <h2 id="notepad"><span class="md">##</span>Replace Windows Notepad everywhere</h2>
-  <p>File associations cover double-clicks. To also catch <code>notepad</code> in Win+R, <em>Edit</em> on scripts and programs that start Notepad themselves, the repository has <code>scripts/redirect-notepad.ps1</code>. It adds a <code>Debugger</code> value under Image File Execution Options for <code>notepad.exe</code>, the same mechanism Notepad++ uses, and needs an Administrator PowerShell. Nothing in System32 is touched.</p>
+  <p>File associations cover double-clicks. To also catch <code>notepad</code> in Win+R, <em>Edit</em> on scripts and programs that start Notepad themselves, the repository has <code>scripts/redirect-notepad.ps1</code>. It adds a <code>Debugger</code> value under Image File Execution Options for <code>notepad.exe</code> and needs an Administrator PowerShell. Nothing in System32 is touched.</p>
 <pre class="code"><span class="l"><span class="p">&gt;</span> .\redirect-notepad.ps1          <span class="c"># redirect to notepad-rs</span></span><span class="l"><span class="p">&gt;</span> .\redirect-notepad.ps1 -Undo    <span class="c"># remove only the values it added</span></span></pre>
   <div class="note"><b>Run <code>-Undo</code> before you delete or move notepad-rs.</b> The redirect points at the exe's path; if the exe is gone, Windows can no longer start Notepad until the value is removed.</div>
 

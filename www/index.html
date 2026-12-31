@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>notepad-rs: a mini Notepad++ that feels like a very lite Zed</title>
-<meta name="description" content="A native Windows text editor in a single 22 MB exe. About 100 ms to a painted window, opens 100 MB logs, multi-cursor, tree-sitter highlighting, terminal, lite git and coding agents.">
+<title>notepad-rs: a native text editor for Windows</title>
+<meta name="description" content="A native Windows text editor in a single 20 MB exe. About 100 ms to a painted window, opens 100 MB logs, multi-cursor, tree-sitter highlighting, terminal, lite git and coding agents.">
 <meta name="theme-color" content="#0a0a0a">
 <link rel="icon" href="/img/favicon-32.png" sizes="32x32">
 <link rel="icon" href="/img/mark.svg" type="image/svg+xml">
@@ -12,7 +12,7 @@
 <link rel="stylesheet" href="/site.css">
 <script src="/boot.js"></script>
 <meta property="og:title" content="notepad-rs">
-<meta property="og:description" content="A mini Notepad++ that feels like a very lite Zed. Native Win32 + Direct2D, one exe.">
+<meta property="og:description" content="A native text editor for Windows. Git, a terminal and optional ACP. One 20 MB exe.">
 <meta property="og:image" content="https://notepad.ujjwalvivek.com/img/og.png">
 <meta property="og:url" content="https://notepad.ujjwalvivek.com/">
 <meta name="twitter:card" content="summary_large_image">
@@ -48,16 +48,16 @@
     <img src="/img/mark.svg" width="112" height="112" alt="The notepad-rs mascot: a notepad page with crab eyes and pincers">
     <div>
       <h1>notepad-rs<span class="caret"></span></h1>
-      <p>A mini Notepad++ that feels like a very lite Zed.<br>The window is the document: no menu row, no tab strip, no status bar.</p>
+      <p>A native text editor for Windows.<br>Git, a terminal and optional ACP. One 20 MB exe.</p>
     </div>
   </div>
 
-  <p class="stats"><b>~100 ms</b> to a painted window<span class="dot">·</span><b>22 MB</b> single exe<span class="dot">·</span>opens <b>100 MB</b> logs<span class="dot">·</span>native Win32 + Direct2D</p>
+  <p class="stats"><b>~100 ms</b> to a painted window<span class="dot">·</span><b>20 MB</b> single exe<span class="dot">·</span>opens <b>100 MB</b> logs<span class="dot">·</span>native Win32 + Direct2D</p>
 
   <div class="get">
-    <a class="btn" href="https://github.com/ujjwalvivek/notepad-rs/releases/download/v1.1.2/notepad-rs-v1.1.2-windows-x64.exe">
+    <a class="btn" href="https://github.com/ujjwalvivek/notepad-rs/releases/download/v1.1.3/notepad-rs-v1.1.3-windows-x64.exe">
       <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 2v9M4 7l4 4 4-4M2 14h12"/></svg>
-      Download for Windows <small>v1.1.2 · x64</small>
+      Download for Windows <small>v1.1.3 · x64</small>
     </a>
     <div class="cmd"><span class="p">&gt;</span><span class="t">winget install ujjwalvivek.notepad-rs</span><span class="tag">SOON</span><button class="copy" data-copy="winget install ujjwalvivek.notepad-rs">copy</button></div>
   </div>
@@ -87,7 +87,7 @@
 
   <div class="wide pair flip">
     <figure class="shot">
-      <img src="/img/rail.webp" width="1100" height="720" loading="lazy" alt="The rail open on the left with open files and a folder tree, and two files split side by side">
+      <img src="/img/rail.webp" width="1100" height="720" loading="lazy" alt="The rail open on the left over a README, with open files and a folder's files">
       <figcaption><b>Rail</b><span class="k">Ctrl B pins</span></figcaption>
     </figure>
     <div>
@@ -116,8 +116,8 @@
   <h2 id="features"><span class="md">##</span>What it does</h2>
 
   <div class="wide grid">
-    <div class="cell"><h3><i></i>Editing, lite Zed</h3><p>Multi-cursor (<kbd>Ctrl D</kbd>, <kbd>Ctrl Alt ↑↓</kbd>), <kbd>Alt</kbd>+drag column select, smart indent, comment toggle, move and duplicate lines, expand selection by syntax.</p></div>
-    <div class="cell"><h3><i></i>Notepad++ soul</h3><p>Tree-sitter highlighting for 20+ languages, folding, bookmarks, word wrap, whitespace view, zoom, split view, smart highlight of the selected word.</p></div>
+    <div class="cell"><h3><i></i>Editing</h3><p>Multi-cursor (<kbd>Ctrl D</kbd>, <kbd>Ctrl Alt ↑↓</kbd>), <kbd>Alt</kbd>+drag column select, smart indent, comment toggle, move and duplicate lines, expand selection by syntax.</p></div>
+    <div class="cell"><h3><i></i>Highlighting and view</h3><p>Tree-sitter highlighting for 20+ languages, folding, bookmarks, word wrap, whitespace view, zoom, split view, smart highlight of the selected word.</p></div>
     <div class="cell"><h3><i></i>Files done right</h3><p>UTF-8 with or without BOM, UTF-16 LE/BE and Windows-1252, CRLF / LF / CR kept byte for byte. Atomic saves. Reloads files changed on disk.</p></div>
     <div class="cell"><h3><i></i>Never lose text</h3><p>Like Windows 11 Notepad: tabs and unsaved edits come back on the next start, even after a crash.</p></div>
     <div class="cell"><h3><i></i>Big files</h3><p>Only visible lines are laid out and highlighted. A 100 MB, 850K-line log loads in about 0.2 s of work. <code>follow</code> tails it like <code>tail -f</code>.</p></div>
@@ -128,7 +128,7 @@
 
   <div class="wide pair flip">
     <figure class="shot">
-      <img src="/img/markdown.webp" width="1100" height="720" loading="lazy" alt="A Markdown file with a live preview beside it, showing a table and images">
+      <img src="/img/markdown.webp" width="1100" height="720" loading="lazy" alt="A Markdown file with a live preview beside it, showing text and images">
       <figcaption><b>Markdown preview</b><span class="k">the eye chip</span></figcaption>
     </figure>
     <div>
@@ -156,7 +156,7 @@
       <thead><tr><th>&nbsp;</th><th>GPUI version</th><th>Now</th></tr></thead>
       <tbody>
         <tr><td>Process start to window shown</td><td class="old">580–880 ms</td><td class="num">75–150 ms</td></tr>
-        <tr><td>Exe size</td><td class="old">62 MB</td><td class="num">22.5 MB</td></tr>
+        <tr><td>Exe size</td><td class="old">62 MB</td><td class="num">20.4 MB</td></tr>
         <tr><td>10 MB log open</td><td class="old">slow</td><td class="num">~110–170 ms</td></tr>
         <tr><td>100 MB, 850K lines open</td><td class="old">not practical</td><td class="num">~0.45–1 s</td></tr>
         <tr><td>Frame, paint and present</td><td class="old">–</td><td class="num">1.5–1.8 ms median</td></tr>
@@ -182,7 +182,7 @@
   <p>Everything else is in the <a href="/docs/">docs</a>.</p>
 
   <h2 id="get"><span class="md">##</span>Get it</h2>
-  <p>Download <code>notepad-rs-v1.1.2-windows-x64.exe</code> from the <a href="https://github.com/ujjwalvivek/notepad-rs/releases/latest">latest release</a>, put it anywhere (for example <code>%LOCALAPPDATA%\Programs\Notepad\</code>) and open files with it. To update, replace the exe; settings and sessions carry over. <code>SHA256SUMS.txt</code> on each release lists the checksums.</p>
+  <p>Download <code>notepad-rs-v1.1.3-windows-x64.exe</code> from the <a href="https://github.com/ujjwalvivek/notepad-rs/releases/latest">latest release</a>, put it anywhere (for example <code>%LOCALAPPDATA%\Programs\Notepad\</code>) and open files with it. To update, replace the exe; settings and sessions carry over. <code>SHA256SUMS.txt</code> on each release lists the checksums.</p>
   <p>notepad-rs has no telemetry and never connects to the network by itself. What it keeps on your PC, and how to remove it, is in the <a href="/privacy/">privacy policy</a>.</p>
 
 </article>
