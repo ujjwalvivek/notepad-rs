@@ -286,6 +286,7 @@ pub enum PromptKind {
     CloseTab(u64),
     CloseWindow,
     Notepad,
+    Explorer,
 }
 
 pub struct Prompt {
@@ -1028,6 +1029,15 @@ impl App {
             }
             (PromptKind::CloseTab(id), _) => App::close_by_id(self, host, id),
             (PromptKind::Notepad, l) => self.set_notepad(l != "Restore Notepad"),
+            (PromptKind::Explorer, l) => {
+                let on = l != "Remove";
+                self.set_status(match crate::platform::explorer::set(on) {
+                    Ok(()) if on => "Added. To make it the default: Windows Settings > Apps > Default apps".into(),
+                    Ok(()) => "Removed from File Explorer".into(),
+                    Err(e) => format!("Couldn't change it: {e}"),
+                });
+                host.set_timer(TIMER_STATUS, 5000);
+            }
             (PromptKind::CloseWindow, "Save All") => {
                 let mut ok = true;
                 for i in 0..self.docs.len() {
@@ -1082,6 +1092,28 @@ impl App {
             ),
         };
         self.prompt = Some(Prompt { kind: PromptKind::Notepad, title: title.into(), message, buttons, default: 0 });
+    }
+
+    fn ask_explorer(&mut self) {
+        use crate::platform::explorer::{self, State};
+        let (title, message, buttons) = match explorer::status() {
+            State::Off => (
+                "Add notepad-rs to File Explorer?",
+                "Adds \u{201c}Open with notepad-rs\u{201d} to the right-click menu and offers notepad-rs for text and code files. Your default apps stay as they are. Remove it here before you move or delete this exe.".to_string(),
+                vec!["Add", "Cancel"],
+            ),
+            State::Here => (
+                "Remove notepad-rs from File Explorer?",
+                "Takes \u{201c}Open with notepad-rs\u{201d} off the right-click menu and notepad-rs out of Default apps.".to_string(),
+                vec!["Remove", "Cancel"],
+            ),
+            State::OtherCopy(p) => (
+                "File Explorer opens another copy of notepad-rs",
+                p.display().to_string(),
+                vec!["Use This Copy", "Remove", "Cancel"],
+            ),
+        };
+        self.prompt = Some(Prompt { kind: PromptKind::Explorer, title: title.into(), message, buttons, default: 0 });
     }
 
     /// The administrator prompt blocks, so it runs off the UI thread.
@@ -2016,6 +2048,7 @@ impl App {
             }
             About => self.open_welcome(),
             ReplaceNotepad => self.ask_replace_notepad(),
+            ExplorerMenu => self.ask_explorer(),
             OpenFolder => self.open_picker(picker::PickMode::Folder, ""),
             FindInFolder => self.open_bar("#"),
             ToggleMarkdownPreview => {

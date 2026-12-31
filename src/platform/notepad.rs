@@ -12,12 +12,14 @@
 
 use std::path::{Path, PathBuf};
 
-use windows::core::{w, HRESULT, HSTRING, PCWSTR, PWSTR};
+use windows::core::{w, HRESULT, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
-use windows::Win32::System::Registry::*;
+use windows::Win32::System::Registry::{HKEY, HKEY_LOCAL_MACHINE};
 use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
 use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+use super::registry::{self as reg, program_of, same_path};
 
 const BASE: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\notepad.exe";
 const HELPER_ARG: &str = "--redirect-notepad";
@@ -98,15 +100,13 @@ pub fn run_helper(args: &[String]) -> Option<i32> {
     Some(result.map_or_else(|e| e.0 as i32, |_| 0))
 }
 
-fn apply_in(root: HKEY, base: &str, exe: &Path, on: bool) -> Result<(), WIN32_ERROR> {
+fn apply_in(root: HKEY, base: &str, exe: &Path, on: bool) -> reg::Result<()> {
     for key in targets(root, base) {
-        let path = HSTRING::from(&key);
         if on {
-            let value: Vec<u16> = format!("\"{}\"", exe.display()).encode_utf16().chain([0]).collect();
-            unsafe { RegSetKeyValueW(root, &path, w!("Debugger"), REG_SZ.0, Some(value.as_ptr() as _), (value.len() * 2) as u32) }.ok_code()?;
+            reg::write(root, &key, "Debugger", &format!("\"{}\"", exe.display()))?;
         } else if debugger(root, &key).is_some_and(|d| is_ours(&d, exe)) {
             // Another program's redirect is not ours to remove.
-            unsafe { RegDeleteKeyValueW(root, &path, w!("Debugger")) }.ok_code()?;
+            reg::delete_value(root, &key, "Debugger")?;
         }
     }
     Ok(())
@@ -128,24 +128,8 @@ fn status_in(root: HKEY, base: &str, exe: &Path) -> Redirect {
 /// Keys that take the value: the per-location filters, else (older Windows)
 /// the notepad.exe key itself.
 fn targets(root: HKEY, base: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut key = HKEY::default();
-    unsafe {
-        if RegOpenKeyExW(root, &HSTRING::from(base), None, KEY_READ, &mut key) == ERROR_SUCCESS {
-            for i in 0.. {
-                let mut name = [0u16; 256];
-                let mut len = name.len() as u32;
-                if RegEnumKeyExW(key, i, Some(PWSTR(name.as_mut_ptr())), &mut len, None, None, None, None) != ERROR_SUCCESS {
-                    break;
-                }
-                let sub = format!("{base}\\{}", String::from_utf16_lossy(&name[..len as usize]));
-                if read_string(root, &sub, w!("FilterFullPath")).is_some_and(|p| p.to_ascii_lowercase().ends_with("notepad.exe")) {
-                    out.push(sub);
-                }
-            }
-            let _ = RegCloseKey(key);
-        }
-    }
+    let mut out: Vec<String> = reg::subkeys(root, base).iter().map(|k| format!("{base}\\{k}")).collect();
+    out.retain(|k| reg::read(root, k, "FilterFullPath").is_some_and(|p| p.to_ascii_lowercase().ends_with("notepad.exe")));
     if out.is_empty() {
         out.push(base.to_string());
     }
@@ -153,41 +137,7 @@ fn targets(root: HKEY, base: &str) -> Vec<String> {
 }
 
 fn debugger(root: HKEY, key: &str) -> Option<PathBuf> {
-    read_string(root, key, w!("Debugger")).and_then(|v| program_of(&v))
-}
-
-fn read_string(root: HKEY, key: &str, name: PCWSTR) -> Option<String> {
-    let key = HSTRING::from(key);
-    let mut bytes = 0u32;
-    unsafe {
-        if RegGetValueW(root, &key, name, RRF_RT_REG_SZ, None, None, Some(&mut bytes)) != ERROR_SUCCESS {
-            return None;
-        }
-        let mut buf = vec![0u16; bytes as usize / 2 + 1];
-        bytes = (buf.len() * 2) as u32;
-        if RegGetValueW(root, &key, name, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as _), Some(&mut bytes)) != ERROR_SUCCESS {
-            return None;
-        }
-        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        Some(String::from_utf16_lossy(&buf[..end]))
-    }
-}
-
-/// The exe in a command line such as `"C:\x y\a.exe" -z`.
-fn program_of(command: &str) -> Option<PathBuf> {
-    let c = command.trim();
-    let exe = match c.strip_prefix('"') {
-        Some(rest) => rest.split('"').next().unwrap_or(rest),
-        None => match c.to_ascii_lowercase().find(".exe") {
-            Some(i) => &c[..i + 4],
-            None => c,
-        },
-    };
-    (!exe.is_empty()).then(|| PathBuf::from(exe))
-}
-
-fn same_path(a: &Path, b: &Path) -> bool {
-    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    reg::read(root, key, "Debugger").and_then(|v| program_of(&v))
 }
 
 /// This copy, or any exe with our name (releases are `notepad-rs-v1.2.3-….exe`).
@@ -195,36 +145,15 @@ fn is_ours(program: &Path, exe: &Path) -> bool {
     same_path(program, exe) || program.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().starts_with("notepad-rs"))
 }
 
-trait OkCode {
-    fn ok_code(self) -> Result<(), WIN32_ERROR>;
-}
-
-impl OkCode for WIN32_ERROR {
-    fn ok_code(self) -> Result<(), WIN32_ERROR> {
-        if self == ERROR_SUCCESS {
-            Ok(())
-        } else {
-            Err(self)
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A throwaway key under HKCU: the real one is never touched.
-    struct TestKey(String);
+    use crate::platform::registry::TestKey;
+    use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 
     impl TestKey {
-        fn new(name: &str) -> TestKey {
-            TestKey(format!("Software\\notepad-rs-test-{}-{name}", std::process::id()))
-        }
-        fn set(&self, sub: &str, name: PCWSTR, value: &str) {
-            let v: Vec<u16> = value.encode_utf16().chain([0]).collect();
-            let key = HSTRING::from(format!("{}{sub}", self.0));
-            let r = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &key, name, REG_SZ.0, Some(v.as_ptr() as _), (v.len() * 2) as u32) };
-            assert_eq!(r, ERROR_SUCCESS);
+        fn set(&self, sub: &str, name: &str, value: &str) {
+            assert_eq!(reg::write(HKEY_CURRENT_USER, &format!("{}{sub}", self.0), name, value), Ok(()));
         }
         fn status(&self, exe: &Path) -> Redirect {
             status_in(HKEY_CURRENT_USER, &self.0, exe)
@@ -234,18 +163,12 @@ mod tests {
         }
     }
 
-    impl Drop for TestKey {
-        fn drop(&mut self) {
-            let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(&self.0)) };
-        }
-    }
-
     #[test]
     fn redirects_every_filter_and_restores() {
         let k = TestKey::new("filters");
-        k.set("\\0", w!("FilterFullPath"), r"C:\Windows\System32\notepad.exe");
-        k.set("\\1", w!("FilterFullPath"), r"C:\Windows\notepad.exe");
-        k.set("\\2", w!("FilterFullPath"), r"C:\Windows\other.exe");
+        k.set("\\0", "FilterFullPath", r"C:\Windows\System32\notepad.exe");
+        k.set("\\1", "FilterFullPath", r"C:\Windows\notepad.exe");
+        k.set("\\2", "FilterFullPath", r"C:\Windows\other.exe");
         let here = Path::new(r"C:\Apps\My Editor\notepad-rs.exe");
         let there = Path::new(r"D:\old\notepad-rs-v1.1.2-windows-x64.exe");
         assert_eq!(k.status(here), Redirect::Off);
@@ -272,7 +195,7 @@ mod tests {
     #[test]
     fn restore_leaves_other_programs_alone() {
         let k = TestKey::new("foreign");
-        k.set("", w!("Debugger"), r#""C:\Program Files\Other\other.exe" -z"#);
+        k.set("", "Debugger", r#""C:\Program Files\Other\other.exe" -z"#);
         let here = Path::new(r"C:\Apps\notepad-rs.exe");
         let other = Redirect::OtherApp(r"C:\Program Files\Other\other.exe".into());
         assert_eq!(k.status(here), other);
