@@ -95,7 +95,7 @@ jobs:
         env:
           WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
         run: |
-          if (-not $env:WINGET_CREATE_GITHUB_TOKEN) { Write-Host '::warning::WINGET_TOKEN is not set: winget was not updated'; exit 0 }
+          if ($env:WINGET_CREATE_GITHUB_TOKEN -notlike 'ghp_*') { Write-Host '::warning::WINGET_TOKEN is not set to a real token: winget was not updated'; exit 0 }
           Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
           .\wingetcreate.exe submit --no-open --prtitle "New version: ujjwalvivek.notepad-rs version $($env:GITHUB_REF_NAME.TrimStart('v'))" manifest
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
